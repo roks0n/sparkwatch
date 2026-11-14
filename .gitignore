@@ -1,0 +1,10 @@
+config.toml
+config.docker.toml
+docker-compose.override.yml
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.vscode/
+.idea/
+.DS_Store

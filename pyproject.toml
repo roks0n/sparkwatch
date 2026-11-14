@@ -1,0 +1,12 @@
+[project]
+name = "sparkwatch"
+version = "0.1.0"
+description = "A light dashboard for NVIDIA DGX Spark machines."
+readme = "README.md"
+requires-python = ">=3.14"
+license = "MIT"
+license-files = ["LICENSE"]
+dependencies = []
+
+[tool.uv]
+package = false

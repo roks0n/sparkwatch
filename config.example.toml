@@ -1,0 +1,33 @@
+# Sparkwatch example config.
+# Copy this file to config.toml and edit the values:
+#   cp config.example.toml config.toml
+# config.toml is ignored by git, so your host names stay local.
+
+bind = "127.0.0.1"      # listen address. Keep loopback unless you need remote access.
+                        # For Docker, use config.docker.example.toml instead.
+port = 5555             # port from 1 to 65535.
+interval = 2            # seconds between samples, 1 to 30.
+
+# Each [[spark]] table is one DGX Spark. The dashboard shows one card per table.
+# `host` is an ssh destination: a host name, a user@host, or an alias from ~/.ssh/config.
+# Use "local" to sample the machine that runs the server itself.
+
+[[spark]]
+name = "spark-1"                # unique label shown on the card
+host = "spark-1.example.ts.net" # ssh destination, or "local"
+llm_ports = [8000, 8888]        # ports probed on the Spark's loopback, in order; the first that answers wins
+
+[[spark]]
+name = "spark-2"
+host = "spark-2.example.ts.net"
+llm_ports = [8000, 8888]
+worker_of = "spark-1"           # optional: this Spark is a worker of that head.
+                                # The card shows the head's model. The name must match
+                                # another [[spark]] name and must not be this Spark.
+
+# A single machine, sampled locally:
+#
+# [[spark]]
+# name = "this-machine"
+# host = "local"
+# llm_ports = [8000]

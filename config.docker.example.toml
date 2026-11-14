@@ -1,0 +1,22 @@
+# Sparkwatch example config for Docker.
+# Copy this file to config.docker.toml and edit the host names:
+#   cp config.docker.example.toml config.docker.toml
+# config.docker.toml is ignored by git, so your host names stay local.
+
+bind = "0.0.0.0"        # must be 0.0.0.0 inside the container. The host side is
+                        # limited to 127.0.0.1:3000 by docker-compose.yml.
+port = 5555             # container port; docker-compose.yml maps it to host port 3000.
+interval = 2            # seconds between samples, 1 to 30.
+
+# `host` is an ssh destination: a host name, a user@host, or an alias from ~/.ssh/config.
+
+[[spark]]
+name = "spark-1"                # unique label shown on the card
+host = "spark-1.example.ts.net"
+llm_ports = [8000, 8888]        # ports probed on the Spark's loopback, in order; the first that answers wins
+
+[[spark]]
+name = "spark-2"
+host = "spark-2.example.ts.net"
+llm_ports = [8000, 8888]
+worker_of = "spark-1"           # optional: this Spark is a worker of that head

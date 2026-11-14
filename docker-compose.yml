@@ -1,0 +1,17 @@
+services:
+  sparkwatch:
+    build: .
+    image: sparkwatch:latest
+    container_name: sparkwatch
+    restart: unless-stopped
+    ports:
+      # Reachable only from the host itself. Change the left side to expose it wider.
+      - "127.0.0.1:3000:5555"
+    volumes:
+      # Your own config, copied from config.docker.example.toml.
+      - ./config.docker.toml:/app/config.toml:ro
+      # The container runs ssh as the owner of this directory, with HOME=/home/sparkwatch.
+      # Put machine-specific mounts in docker-compose.override.yml; see the README.
+      - ~/.ssh:/home/sparkwatch/.ssh:ro
+    environment:
+      - HOME=/home/sparkwatch
