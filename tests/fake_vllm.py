@@ -1,4 +1,5 @@
-"""A stand-in vLLM server: its generation counter grows at a fixed rate. Usage: fake_vllm.py <port> <tok_per_s>"""
+"""A stand-in vLLM server: its generation counter grows at a fixed rate.
+Usage: fake_vllm.py <port> <tok_per_s> [model_id]"""
 
 import json
 import sys
@@ -9,7 +10,7 @@ MODEL_ID = "/root/.cache/huggingface/hub/models--acme--Tiny-7B/snapshots/5d1c0ff
 CONTEXT = 32768
 
 
-def serve(port: int, rate: float):
+def serve(port: int, rate: float, model_id: str = MODEL_ID):
     start = time.time()
 
     class Handler(BaseHTTPRequestHandler):
@@ -18,7 +19,7 @@ def serve(port: int, rate: float):
 
         def do_GET(self):
             if self.path == "/v1/models":
-                body = json.dumps({"object": "list", "data": [{"id": MODEL_ID, "max_model_len": CONTEXT}]})
+                body = json.dumps({"object": "list", "data": [{"id": model_id, "max_model_len": CONTEXT}]})
             elif self.path == "/metrics":
                 tokens = rate * (time.time() - start)
                 body = "\n".join([
@@ -41,4 +42,4 @@ def serve(port: int, rate: float):
 
 
 if __name__ == "__main__":
-    serve(int(sys.argv[1]), float(sys.argv[2]))
+    serve(int(sys.argv[1]), float(sys.argv[2]), sys.argv[3] if len(sys.argv) > 3 else MODEL_ID)

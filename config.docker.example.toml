@@ -13,7 +13,7 @@ interval = 2            # seconds between samples, 1 to 30.
 [[spark]]
 name = "spark-1"                # unique label shown on the card
 host = "spark-1.example.ts.net"
-llm_ports = [8000, 8888]        # ports probed on the Spark's loopback, in order; the first that answers wins
+llm_ports = [8000, 8888]        # ports probed on the Spark's loopback; each answering model server is shown
 
 [[spark]]
 name = "spark-2"

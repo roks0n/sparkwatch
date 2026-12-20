@@ -110,7 +110,7 @@ interval = 2         # seconds between samples, 1 to 30
 [[spark]]
 name = "spark-1"
 host = "spark-1.example.ts.net"   # an ssh destination, or "local"
-llm_ports = [8000, 8888]          # probed in order, first that answers wins
+llm_ports = [8000, 8888]          # every port is probed; each answering model server is shown
 
 [[spark]]
 name = "spark-2"
@@ -119,7 +119,7 @@ llm_ports = [8000, 8888]
 worker_of = "spark-1"             # optional: this Spark is a worker of that head
 ```
 
-`worker_of` is for two Sparks that are linked to serve one model together. The Spark that runs the model server is the head; give the other one `worker_of = "<head's name>"` and its card shows the head's model.
+`worker_of` is for two Sparks that are linked to serve one model together. The Spark that runs the model server is the head; give the other one `worker_of = "<head's name>"` and its card shows the head's models.
 
 `host` accepts a host name, `user@host`, or an alias from `~/.ssh/config`. Use `"local"` to sample the machine running the server. The server validates the config on start and tells you which value is wrong.
 
@@ -132,15 +132,17 @@ Each card covers one Spark:
 - **Memory**, split into the model's GPU memory and the rest of the system.
 - **GPU** use, temperature, power, and clock.
 - **CPU** use and temperature, load, disk, and uptime.
-- **The LLM**, when one is running: model name, context window, and running/queued requests. Decode is how fast the model writes its answer; prefill is how fast it reads the prompt. Both are in tokens per second.
+- **The LLMs**, when any are running: each model's name, context window, and running/queued requests. Decode is how fast a model writes its answer; prefill is how fast it reads the prompt. Both are in tokens per second. A Spark can serve several models at once; every port in `llm_ports` is probed, and each model gets its own row with its own decode rate.
 
-A worker card shows its head's model. A row of fleet totals adds up decode rate, GPU power, and memory across all Sparks, each with a sparkline.
+A worker card shows its head's models. A row of fleet totals adds up decode rate across all models, GPU power, and memory across all Sparks, each with a sparkline.
+
+The History section shows charts of fleet decode, fleet GPU power draw, memory in use, and GPU temperature over ranges from one hour to all stored samples. Hover a chart to see the exact local date and time. This shows when the model was active and how the fleet behaved at that time.
 
 If a Spark stops answering, its card dims and reconnects on its own, backing off 2, 5, 15, then 30 seconds.
 
 ## Model servers
 
-The server picks a backend from the endpoints that answer, in this order:
+The server picks a backend for each port from the endpoints that answer, in this order:
 
 | Backend | Found by | Rates |
 | --- | --- | --- |
@@ -151,16 +153,19 @@ The server picks a backend from the endpoints that answer, in this order:
 
 A rate needs two samples. After a model server restarts, the rate is empty for one sample. A dash means no measured value; the page never shows a missing value as 0.
 
+TensorFold adds its counters only when a request finishes, so `generation_tokens_total` stays flat while the engine decodes. Decode therefore comes from `generation_tokens_running`, the gauge of tokens produced by requests that are running right now; the total is only a fallback for builds that do not publish the gauge. Prefill on TensorFold is still measured per finished request and held for 20 seconds, so it can lag the live decode rate on a long prefill.
+
 ## How it works
 
 For each Spark the server runs `ssh <host> bash -s` and sends `src/sample.sh` on stdin. The script prints one sample per interval. It reads model servers on the Spark's own loopback, so a server bound to `127.0.0.1` is still found.
 
-The server uses only the Python standard library. It installs nothing on the Sparks, needs no root access there, and writes no files.
+The server uses only the Python standard library. It installs nothing on the Sparks, needs no root access there, and writes no files there. It stores fleet history in SQLite at `data/sparkwatch.db` next to the config file. Each interval adds one fleet row and one row per Spark. Values that are not available stay empty (`NULL`), never `0`. The database has no automatic pruning.
 
 ## HTTP API
 
 - `GET /` — the page.
 - `GET /api/snapshot` — all Sparks as JSON.
+- `GET /api/history?from=<unix>&to=<unix>&buckets=<n>` — averaged fleet history buckets as JSON. `from` and `to` are Unix seconds; `from=0` starts at the oldest stored sample. `buckets` is optional and capped at 2000.
 - `GET /events` — the same JSON as Server-Sent Events, once per interval. At most 8 streams at a time.
 
 ## Docker notes
@@ -169,7 +174,9 @@ Most people can skip this section.
 
 `config.docker.toml` sets `bind = "0.0.0.0"`; keep it that way. A server that listens on `127.0.0.1` inside a container cannot be reached through the published port. This does not expose the dashboard to your network: `docker-compose.yml` maps the port as `127.0.0.1:3000:5555`, so the host accepts only loopback connections.
 
-The container mounts your `~/.ssh` read-only at `/home/sparkwatch/.ssh` and runs `ssh` as the uid that owns it, so the keys are readable whatever your host uid is. Two things trip people up:
+The container mounts your `~/.ssh` read-only at `/home/sparkwatch/.ssh` and runs `ssh` as the uid that owns it, so the keys are readable whatever your host uid is. `docker-compose.yml` mounts `./data` at `/app/data`, so the history database survives container rebuilds. Back up `data/sparkwatch.db` to keep the history.
+
+Two things trip people up:
 
 - **Keys outside `~/.ssh`.** If your `~/.ssh/config` sets an `IdentityFile` elsewhere, mount that directory too.
 - **Name resolution.** Docker uses its own resolver. If a Tailscale MagicDNS name does not resolve in the container, point the service at the Tailscale resolver.

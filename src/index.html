@@ -69,12 +69,38 @@ hr { border: 0; border-top: 1px solid var(--border); margin: 14px 0; }
   border: 1px solid color-mix(in srgb, var(--accent) 40%, var(--border)); background: color-mix(in srgb, var(--accent) 6%, var(--surface)); }
 .model .mono { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
 .model .pill { background: var(--track); color: var(--muted); font-family: var(--mono); font-size: 12px; white-space: nowrap; }
+.models { display: flex; flex-direction: column; gap: 8px; margin-top: 14px; }
+.models .model { margin-top: 0; }
 .quiet { color: var(--muted); padding: 24px 0; text-align: center; }
 .error { color: var(--danger); font-family: var(--mono); font-size: 13px; word-break: break-word; }
 .kpis { margin-top: 16px; }
 .kpi .top { display: flex; justify-content: space-between; }
 .kpi .big { font-size: 40px; margin-top: 4px; }
-.kpi svg { display: block; width: 100%; height: 48px; margin-top: 8px; }
+.kpi .spark { position: relative; margin-top: 8px; }
+.kpi svg { display: block; width: 100%; height: 48px; }
+.kpi .tip { position: absolute; bottom: calc(100% + 6px); display: none; white-space: nowrap; pointer-events: none;
+  font-size: 12px; padding: 3px 8px; border-radius: 8px; background: var(--text); color: var(--surface); z-index: 2; }
+.history { margin-top: 24px; }
+.history-head { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
+.history h2 { margin: 2px 0 0; font-size: 20px; letter-spacing: -.01em; }
+.ranges { display: flex; flex-wrap: wrap; gap: 6px; }
+.ranges button { font: inherit; font-size: 12px; padding: 5px 12px; border-radius: 999px; border: 1px solid var(--border); background: var(--surface); color: var(--muted); cursor: pointer; }
+.ranges button:hover { border-color: var(--muted); color: var(--text); }
+.ranges button.active { background: var(--accent); border-color: var(--accent); color: #12161c; font-weight: 600; }
+.history-grid { display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); }
+.chart-card { min-width: 0; }
+.chart-top { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; margin-bottom: 8px; }
+.chart-peak { font-size: 12px; color: var(--muted); white-space: nowrap; }
+.chart-wrap { position: relative; min-height: 180px; }
+.chart-svg { display: block; width: 100%; height: 180px; }
+.chart-svg text { font-family: var(--mono); font-size: 11px; fill: var(--muted); }
+.chart-tip { position: absolute; top: 0; left: 0; display: none; white-space: nowrap; pointer-events: none;
+  font-size: 12px; padding: 4px 8px; border-radius: 8px; background: var(--text); color: var(--surface); z-index: 2; }
+.chart-empty { color: var(--muted); font-size: 13px; padding: 68px 0; text-align: center; }
+@media (max-width: 520px) {
+  .history-grid { grid-template-columns: 1fr; }
+  .ranges button { padding: 4px 10px; }
+}
 </style>
 </head>
 <body>
@@ -84,6 +110,16 @@ hr { border: 0; border-top: 1px solid var(--border); margin: 14px 0; }
   <div class="sub" id="sub"></div>
   <div class="grid" id="cards"></div>
   <div class="grid kpis" id="kpis"></div>
+  <section class="history">
+    <div class="history-head">
+      <div>
+        <div class="label">History</div>
+        <h2>Activity over time</h2>
+      </div>
+      <div class="ranges" id="ranges"></div>
+    </div>
+    <div class="history-grid" id="charts"><div class="quiet">Loading history…</div></div>
+  </section>
 </main>
 <script>
 "use strict";
@@ -152,24 +188,35 @@ function memoryMetric(mem, serving) {
   return add(m, legend);
 }
 
-function rateBlock(llm) {
+const total = (llms, key) => {
+  const vs = llms.map(m => m[key]).filter(v => v != null);
+  return vs.length ? vs.reduce((a, b) => a + b, 0) : null;
+};
+
+function rateBlock(llms) {
   const block = el("div", "rates");
-  for (const [label, v] of [["Decode", llm?.decode_tps], ["Prefill", llm?.prefill_tps]]) {
+  for (const [label, v] of [["Decode", total(llms, "decode_tps")], ["Prefill", total(llms, "prefill_tps")]]) {
     add(block, add(el("div"), el("div", "label", label), add(el("div", "big num", fmt(v, v != null && v >= 100 ? 0 : 1)), el("span", "unit", "tok/s"))));
   }
   const wrap = add(el("div"), block);
   let chip = "no model";
-  if (llm && llm.slots_total != null) chip = `${llm.running}/${llm.slots_total} slots`;
-  else if (llm && llm.backend === "openai") chip = "rates not measured";
-  else if (llm) chip = `${llm.running ?? dash} running · ${llm.queued ?? dash} queued`;
-  return add(wrap, el("span", "pill chip " + (llm ? "ok" : ""), chip));
+  if (llms.length === 1) {
+    const llm = llms[0];
+    if (llm.slots_total != null) chip = `${llm.running}/${llm.slots_total} slots`;
+    else if (llm.backend === "openai") chip = "rates not measured";
+    else chip = `${llm.running ?? dash} running · ${llm.queued ?? dash} queued`;
+  } else if (llms.length > 1) {
+    const measured = llms.filter(m => m.running != null);
+    chip = `${llms.length} models` + (measured.length ? ` · ${measured.reduce((a, m) => a + m.running, 0)} running` : "");
+  }
+  return add(wrap, el("span", "pill chip " + (llms.length ? "ok" : ""), chip));
 }
 
 function workerBlock(head) {
   const chip = add(el("span", "pill chip"), el("span", "dot " + head.link), document.createTextNode(" " + head.name));
   chip.style.display = "inline-flex"; chip.style.alignItems = "center"; chip.style.gap = "6px";
-  const llm = head.llm;
-  const line = llm ? `${llm.model} · ${fmt(llm.decode_tps)} tok/s decode` : "no model";
+  const llms = head.llms ?? [];
+  const line = llms.length ? `${llms.map(m => m.model).join(" · ")} · ${fmt(total(llms, "decode_tps"))} tok/s decode` : "no model";
   return add(el("div", "worker"), el("div", "label", "Worker of"), chip, el("div", "unit", line));
 }
 
@@ -185,9 +232,9 @@ function card(spark, byName, heads) {
 
   const { gpu, mem, cpu, disk } = spark.hw;
   const headSpark = spark.worker_of ? byName[spark.worker_of] : spark;
-  const llm = headSpark?.llm ?? null;
+  const llms = headSpark?.llms ?? [];
   add(c,
-    memoryMetric(mem, llm != null),
+    memoryMetric(mem, llms.length > 0),
     metric("GPU", withUnit(gpu.util_pct, 0, "%"), [[gpu.util_pct ?? 0, "var(--accent)"]]),
     metric("GPU temp", withUnit(gpu.temp_c, 0, " °C"), [[gpu.temp_c ?? 0, tempColor(gpu.temp_c)]]),
     metric("GPU power", withUnit(gpu.power_w, 1, " W"), [[100 * (gpu.power_w ?? 0) / NOMINAL_POWER_W, "var(--violet)"]]),
@@ -196,7 +243,7 @@ function card(spark, byName, heads) {
     metric("CPU", `${withUnit(cpu.util_pct, 0, "%")} · ${withUnit(cpu.temp_c, 0, " °C")}`, [[cpu.util_pct ?? 0, "var(--info)"]],
       "CPU temperature is the hottest ACPI thermal zone"),
     el("hr"),
-    spark.worker_of ? workerBlock(byName[spark.worker_of]) : rateBlock(spark.llm),
+    spark.worker_of ? workerBlock(byName[spark.worker_of]) : rateBlock(llms),
     el("hr"),
     add(el("div", "pair"),
       add(el("div"), document.createTextNode("Storage"), el("span", "num", `${bytes(disk.used_b)} / ${bytes(disk.total_b)}`)),
@@ -205,19 +252,31 @@ function card(spark, byName, heads) {
       add(el("div"), document.createTextNode("Load"), el("span", "num", `${cpu.load1.toFixed(2)} / ${cpu.cores} cores`))),
   );
   c.lastChild.style.marginTop = "10px";
-  if (llm) add(c, add(el("div", "model"), el("span", "mono", llm.model), llm.context && el("span", "pill", Math.round(llm.context / 1024) + "k ctx")));
+  if (llms.length && !spark.worker_of) {
+    const models = el("div", "models");
+    for (const m of llms) {
+      const row = add(el("div", "model"), el("span", "mono", m.model));
+      if (m.context) row.append(el("span", "pill", Math.round(m.context / 1024) + "k ctx"));
+      if (m.decode_tps != null) row.append(el("span", "pill", fmt(m.decode_tps) + " tok/s"));
+      models.append(row);
+    }
+    c.append(models);
+  }
   return c;
 }
 
-function sparkline(values, color) {
+function sparkline(values, color, format) {
   const ns = "http://www.w3.org/2000/svg", w = 300, h = 48;
+  const wrap = el("div", "spark");
   const svg = document.createElementNS(ns, "svg");
   svg.setAttribute("viewBox", `0 0 ${w} ${h}`);
   svg.setAttribute("preserveAspectRatio", "none");
+  wrap.append(svg);
   const pts = values.map((v, i) => [i, v]).filter(p => p[1] != null);
-  if (pts.length < 2) return svg;
+  if (pts.length < 2) return wrap;
   const top = 1.25 * Math.max(...pts.map(p => p[1]), 1e-9), n = values.length - 1;
-  const xy = pts.map(([i, v]) => [(i / n) * w, h - 2 - (v / top) * (h - 4)]);
+  const at = (i, v) => [(i / n) * w, h - 2 - (v / top) * (h - 4)];
+  const xy = pts.map(([i, v]) => at(i, v));
   const line = xy.map(p => p.join(",")).join(" ");
   const area = document.createElementNS(ns, "polygon");
   area.setAttribute("points", `${xy[0][0]},${h} ${line} ${xy[xy.length - 1][0]},${h}`);
@@ -226,15 +285,43 @@ function sparkline(values, color) {
   poly.setAttribute("points", line);
   poly.style.fill = "none"; poly.style.stroke = color; poly.style.strokeWidth = "2";
   poly.setAttribute("vector-effect", "non-scaling-stroke");
-  svg.append(area, poly);
-  return svg;
+  const cross = document.createElementNS(ns, "line");
+  cross.setAttribute("y1", "0"); cross.setAttribute("y2", String(h));
+  cross.style.stroke = color; cross.style.strokeWidth = "1"; cross.style.opacity = "0";
+  cross.setAttribute("vector-effect", "non-scaling-stroke");
+  const dot = document.createElementNS(ns, "circle");
+  dot.setAttribute("r", "3.5"); dot.style.fill = color; dot.style.opacity = "0";
+  svg.append(area, poly, cross, dot);
+
+  const tip = el("div", "tip num");
+  wrap.append(tip);
+  svg.addEventListener("pointermove", ev => {
+    const rect = svg.getBoundingClientRect();
+    if (!rect.width) return;
+    const target = Math.max(0, Math.min(n, ((ev.clientX - rect.left) / rect.width) * n));
+    let best = pts[0];
+    for (const p of pts) if (Math.abs(p[0] - target) < Math.abs(best[0] - target)) best = p;
+    const [px, py] = at(best[0], best[1]);
+    cross.setAttribute("x1", String(px)); cross.setAttribute("x2", String(px));
+    cross.style.opacity = "0.5";
+    dot.setAttribute("cx", String(px)); dot.setAttribute("cy", String(py));
+    dot.style.opacity = "1";
+    const age = (n - best[0]) * interval;
+    tip.textContent = format(best[1]) + (age <= 0 ? " · now" : ` · ${age}s ago`);
+    tip.style.display = "block";
+    const pxX = (px / w) * rect.width;
+    tip.style.left = Math.max(0, Math.min(rect.width - tip.offsetWidth, pxX - tip.offsetWidth / 2)) + "px";
+  });
+  const hide = () => { cross.style.opacity = "0"; dot.style.opacity = "0"; tip.style.display = "none"; };
+  svg.addEventListener("pointerleave", hide);
+  return wrap;
 }
 
-function kpi(label, value, unit, corner, values, color) {
+function kpi(label, value, unit, corner, values, color, format) {
   return add(el("div", "card kpi"),
     add(el("div", "top"), el("span", "label", label), corner && el("span", "num unit", corner)),
     add(el("div", "big num", value), el("span", "unit", unit)),
-    sparkline(values, color));
+    sparkline(values, color, format));
 }
 
 function push(key, v) { history[key].push(v); if (history[key].length > HISTORY) history[key].shift(); }
@@ -254,17 +341,222 @@ function render(snap) {
     el("span", "", totalMb == null ? "" : `· ${gb(totalMb)} GB unified memory`));
   document.getElementById("cards").replaceChildren(...sparks.map(s => card(s, byName, heads)));
 
-  const decode = sum(online.filter(s => !s.worker_of && s.llm?.decode_tps != null).map(s => s.llm.decode_tps));
+  const decode = sum(online.filter(s => !s.worker_of).flatMap(s => (s.llms ?? []).map(m => m.decode_tps).filter(v => v != null)));
   const power = sum(online.filter(s => s.hw.gpu.power_w != null).map(s => s.hw.gpu.power_w));
   const usedMb = sum(online.map(s => s.hw.mem.used_mb));
   push("decode", decode); push("power", power); push("mem", usedMb == null ? null : usedMb / 1024);
   const memPct = usedMb == null ? null : Math.round(100 * usedMb / totalMb) + "%";
   document.getElementById("kpis").replaceChildren(
-    kpi("Fleet decode", fmt(decode), "tok/s", null, history.decode, "var(--accent)"),
-    kpi("Fleet power · GPU draw only", fmt(power, 0), "W", null, history.power, "var(--violet)"),
-    kpi("Memory in use", usedMb == null ? dash : gb(usedMb), "GB", memPct, history.mem, "var(--info)"));
+    kpi("Fleet decode", fmt(decode), "tok/s", null, history.decode, "var(--accent)", v => fmt(v, v >= 100 ? 0 : 1) + " tok/s"),
+    kpi("Fleet power · GPU draw only", fmt(power, 0), "W", null, history.power, "var(--violet)", v => fmt(v, 0) + " W"),
+    kpi("Memory in use", usedMb == null ? dash : gb(usedMb), "GB", memPct, history.mem, "var(--info)", v => fmt(v, 1) + " GB"));
 }
 
+const HISTORY_RANGES = [["1h", 3600], ["6h", 21600], ["24h", 86400], ["7d", 604800], ["30d", 2592000], ["All", null]];
+const HISTORY_METRICS = [
+  { key: "decode_tps", label: "Fleet decode", color: "var(--accent)",
+    axis: v => fmt(v, v >= 100 ? 0 : 1), tip: v => fmt(v, v >= 100 ? 0 : 1) + " tok/s" },
+  { key: "power_w", label: "Fleet power · GPU draw only", color: "var(--violet)",
+    axis: v => fmt(v, 0), tip: v => fmt(v, 0) + " W" },
+  { key: "mem_used_mb", label: "Memory in use", color: "var(--info)",
+    axis: v => gb(v), tip: v => gb(v) + " GB" },
+  { key: "gpu_temp_c", label: "GPU temperature · hottest Spark", color: "var(--warning)",
+    axis: v => fmt(v, 0), tip: v => fmt(v, 1) + " °C" },
+];
+let historyRangeKey = "24h";
+let historySeq = 0;
+let historyView = null;
+
+function niceMax(v) {
+  if (!(v > 0)) return 1;
+  const base = Math.pow(10, Math.floor(Math.log10(v)));
+  const f = v / base;
+  return (f <= 1 ? 1 : f <= 2 ? 2 : f <= 5 ? 5 : 10) * base;
+}
+
+function historyTime(t, span, detailed) {
+  const d = new Date(t * 1000);
+  if (!detailed && span <= 2 * 86400) return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  const opts = { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" };
+  if (detailed) opts.second = "2-digit";
+  if (span > 300 * 86400) opts.year = "numeric";
+  return d.toLocaleString([], opts);
+}
+
+function drawHistoryChart(wrap, metric, data) {
+  wrap.replaceChildren();
+  const points = data.points;
+  const vals = points.map(p => p[metric.key]).filter(v => v != null && Number.isFinite(v));
+  if (!vals.length) {
+    wrap.append(el("div", "chart-empty", "No samples in this range"));
+    return;
+  }
+  const width = Math.max(300, Math.floor(wrap.clientWidth || 520)), height = 180;
+  const padL = 52, padR = 12, padT = 10, padB = 26;
+  const plotW = width - padL - padR, plotH = height - padT - padB;
+  const span = data.to - data.from;
+  const yMax = niceMax(Math.max(...vals));
+  const xFor = t => padL + Math.max(0, Math.min(1, (t - data.from) / span)) * plotW;
+  const yFor = v => padT + (1 - v / yMax) * plotH;
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
+  svg.setAttribute("class", "chart-svg");
+  svg.setAttribute("role", "img");
+  svg.setAttribute("aria-label", metric.label);
+
+  for (const frac of [0, 0.5, 1]) {
+    const gy = padT + (1 - frac) * plotH;
+    const line = document.createElementNS(ns, "line");
+    line.setAttribute("x1", padL); line.setAttribute("x2", padL + plotW);
+    line.setAttribute("y1", gy); line.setAttribute("y2", gy);
+    line.style.stroke = "var(--border)"; line.style.strokeWidth = "1";
+    if (frac) line.style.strokeDasharray = "3 4";
+    svg.append(line);
+    const label = document.createElementNS(ns, "text");
+    label.setAttribute("x", padL - 6); label.setAttribute("y", gy + 4);
+    label.setAttribute("text-anchor", "end");
+    label.textContent = metric.axis(yMax * frac);
+    svg.append(label);
+  }
+  for (const [frac, anchor] of [[0, "start"], [0.5, "middle"], [1, "end"]]) {
+    const label = document.createElementNS(ns, "text");
+    label.setAttribute("x", padL + frac * plotW);
+    label.setAttribute("y", height - 6);
+    label.setAttribute("text-anchor", anchor);
+    label.textContent = historyTime(data.from + frac * span, span, false);
+    svg.append(label);
+  }
+
+  const segments = [];
+  let seg = [];
+  for (const p of points) {
+    const v = p[metric.key];
+    if (v == null || !Number.isFinite(v)) {
+      if (seg.length) { segments.push(seg); seg = []; }
+    } else {
+      seg.push([xFor(p.t), yFor(v)]);
+    }
+  }
+  if (seg.length) segments.push(seg);
+  for (const s of segments) {
+    if (s.length > 1) {
+      const area = document.createElementNS(ns, "path");
+      const line = s.map(p => `${p[0]},${p[1]}`).join(" L ");
+      area.setAttribute("d", `M ${s[0][0]} ${padT + plotH} L ${line} L ${s[s.length - 1][0]} ${padT + plotH} Z`);
+      area.style.fill = metric.color; area.style.fillOpacity = "0.12";
+      const poly = document.createElementNS(ns, "polyline");
+      poly.setAttribute("points", s.map(p => p.join(",")).join(" "));
+      poly.style.fill = "none"; poly.style.stroke = metric.color; poly.style.strokeWidth = "2";
+      poly.setAttribute("vector-effect", "non-scaling-stroke");
+      svg.append(area, poly);
+    } else {
+      const dot = document.createElementNS(ns, "circle");
+      dot.setAttribute("cx", String(s[0][0])); dot.setAttribute("cy", String(s[0][1]));
+      dot.setAttribute("r", "2.5"); dot.style.fill = metric.color;
+      svg.append(dot);
+    }
+  }
+
+  const cross = document.createElementNS(ns, "line");
+  cross.setAttribute("y1", padT); cross.setAttribute("y2", padT + plotH);
+  cross.style.stroke = metric.color; cross.style.strokeWidth = "1"; cross.style.opacity = "0";
+  cross.setAttribute("vector-effect", "non-scaling-stroke");
+  const dot = document.createElementNS(ns, "circle");
+  dot.setAttribute("r", "3.5"); dot.style.fill = metric.color; dot.style.opacity = "0";
+  svg.append(cross, dot);
+  wrap.append(svg);
+  const tip = el("div", "chart-tip num");
+  wrap.append(tip);
+
+  svg.addEventListener("pointermove", ev => {
+    const rect = svg.getBoundingClientRect();
+    if (!rect.width || !points.length) return;
+    const px = ev.clientX - rect.left;
+    const target = data.from + Math.max(0, Math.min(1, (px - padL) / plotW)) * span;
+    let best = points[0];
+    for (const p of points) if (Math.abs(p.t - target) < Math.abs(best.t - target)) best = p;
+    const x = xFor(best.t), v = best[metric.key];
+    cross.setAttribute("x1", String(x)); cross.setAttribute("x2", String(x));
+    cross.style.opacity = "0.5";
+    if (v != null && Number.isFinite(v)) {
+      dot.setAttribute("cx", String(x)); dot.setAttribute("cy", String(yFor(v))); dot.style.opacity = "1";
+    } else dot.style.opacity = "0";
+    const value = v == null || !Number.isFinite(v) ? dash : metric.tip(v);
+    tip.textContent = `${historyTime(best.t, span, true)} · ${value}`;
+    tip.style.display = "block";
+    const maxLeft = Math.max(0, rect.width - tip.offsetWidth);
+    tip.style.left = Math.max(0, Math.min(maxLeft, px - tip.offsetWidth / 2)) + "px";
+  });
+  svg.addEventListener("pointerleave", () => {
+    cross.style.opacity = "0"; dot.style.opacity = "0"; tip.style.display = "none";
+  });
+  svg.addEventListener("pointercancel", () => {
+    cross.style.opacity = "0"; dot.style.opacity = "0"; tip.style.display = "none";
+  });
+}
+
+function renderHistory(data) {
+  const grid = document.getElementById("charts");
+  if (!data.points.some(p => p.samples > 0)) {
+    grid.replaceChildren(el("div", "quiet", "No history samples in this range."));
+    historyView = null;
+    return;
+  }
+  const charts = HISTORY_METRICS.map(metric => {
+    const vals = data.points.map(p => p[metric.key]).filter(v => v != null && Number.isFinite(v));
+    const peak = vals.length ? Math.max(...vals) : null;
+    const card = add(el("div", "card chart-card"),
+      add(el("div", "chart-top"), el("span", "label", metric.label),
+        el("span", "chart-peak num", peak == null ? "no data" : "peak " + metric.tip(peak))));
+    const wrap = el("div", "chart-wrap");
+    card.append(wrap);
+    return { card, wrap, metric };
+  });
+  grid.replaceChildren(...charts.map(c => c.card));
+  for (const c of charts) drawHistoryChart(c.wrap, c.metric, data);
+  historyView = { data, charts };
+}
+
+function redrawHistory() {
+  if (historyView) for (const c of historyView.charts) drawHistoryChart(c.wrap, c.metric, historyView.data);
+}
+
+function loadHistory() {
+  const seq = ++historySeq;
+  const range = HISTORY_RANGES.find(([key]) => key === historyRangeKey);
+  const span = range ? range[1] : null;
+  const to = Date.now() / 1000;
+  const from = span == null ? 0 : to - span;
+  fetch(`/api/history?from=${from}&to=${to}&buckets=600`)
+    .then(r => { if (!r.ok) throw new Error(String(r.status)); return r.json(); })
+    .then(data => { if (seq === historySeq) renderHistory(data); })
+    .catch(() => {
+      if (seq !== historySeq) return;
+      document.getElementById("charts").replaceChildren(el("div", "quiet", "Cannot load history."));
+      historyView = null;
+    });
+}
+
+function setupHistory() {
+  const ranges = document.getElementById("ranges");
+  ranges.replaceChildren(...HISTORY_RANGES.map(([key]) => {
+    const b = el("button", key === historyRangeKey ? "active" : "", key);
+    b.type = "button";
+    b.addEventListener("click", () => {
+      historyRangeKey = key;
+      for (const child of ranges.children) child.classList.toggle("active", child === b);
+      loadHistory();
+    });
+    return b;
+  }));
+  loadHistory();
+  setInterval(loadHistory, 15000);
+  let resizeTimer;
+  window.addEventListener("resize", () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(redrawHistory, 150); });
+}
+
+setupHistory();
 const events = new EventSource("/events");
 events.onmessage = e => { lastMessage = Date.now(); document.body.classList.remove("stale"); render(JSON.parse(e.data)); };
 setInterval(() => {

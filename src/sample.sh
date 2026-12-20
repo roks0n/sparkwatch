@@ -2,7 +2,7 @@
 # Prints one sample every <interval> seconds. Needs no root and writes no files.
 export LC_ALL=C
 
-VLLM_SERIES='^(vllm|tensorfold):(generation_tokens_total|num_requests_running|num_requests_waiting|requests_running|requests_waiting|request_prefill_kv_computed_tokens_(sum|count)|request_prefill_time_seconds_(sum|count)|prompt_tokens_by_source_total|prompt_tokens_total|prompt_tokens_cached_total|prefix_cache_hits_total)[{ ]'
+VLLM_SERIES='^(vllm|tensorfold):(generation_tokens_total|generation_tokens_running|filling_prompt_tokens_left|num_requests_running|num_requests_waiting|requests_running|requests_waiting|request_prefill_kv_computed_tokens_(sum|count)|request_prefill_time_seconds_(sum|count)|prompt_tokens_by_source_total|prompt_tokens_total|prompt_tokens_cached_total|prefix_cache_hits_total)[{ ]'
 
 probe() {
   local base="http://127.0.0.1:$1" body
@@ -41,8 +41,9 @@ sample() {
   df -B1 --output=size,used,avail / | tail -n 1
   echo __UPTIME__
   read -r line < /proc/uptime && echo "$line"
+  # Probe every configured port: one Spark can serve several models at once.
   for port in "$@"; do
-    probe "$port" && break
+    probe "$port"
   done
 }
 

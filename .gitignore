@@ -1,6 +1,8 @@
 config.toml
 config.docker.toml
 docker-compose.override.yml
+data/*
+!data/.gitkeep
 __pycache__/
 *.py[cod]
 .venv/

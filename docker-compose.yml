@@ -10,6 +10,8 @@ services:
     volumes:
       # Your own config, copied from config.docker.example.toml.
       - ./config.docker.toml:/app/config.toml:ro
+      # Persistent history database.
+      - ./data:/app/data
       # The container runs ssh as the owner of this directory, with HOME=/home/sparkwatch.
       # Put machine-specific mounts in docker-compose.override.yml; see the README.
       - ~/.ssh:/home/sparkwatch/.ssh:ro

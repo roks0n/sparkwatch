@@ -3,7 +3,7 @@
 import json
 import math
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Callable, Literal
 
 MARKER = re.compile(r"^__([A-Z]+)(?: (\d+) (\S+))?__$")
@@ -88,14 +88,14 @@ class Memory:
 
     t: float
     counters: dict[str, float]
-    prefill_hold: tuple[float, float] | None = None  # (tok/s, sample time)
+    prefill_hold: dict[int, tuple[float, float]] = field(default_factory=dict)  # port -> (tok/s, sample time)
 
 
 @dataclass(frozen=True)
 class Reading:
     t: float
     hw: Hw
-    llm: Llm | None
+    llms: tuple[Llm, ...]
 
 
 class Rates:
@@ -137,8 +137,8 @@ def parse_sample(text: str, prev: Memory | None, interval: float) -> tuple[Readi
         raise ValueError("sample has no timestamp") from None
     rates = Rates(prev, t, max(10.0, 3 * interval))
     hw = _hw(sections, rates)
-    llm, hold = _llm(llm_bodies, rates, prev.prefill_hold if prev else None)
-    return Reading(t, hw, llm), Memory(t, rates.seen, hold)
+    llms, hold = _llm(llm_bodies, rates, prev.prefill_hold if prev else {})
+    return Reading(t, hw, llms), Memory(t, rates.seen, hold)
 
 
 def _split(text: str) -> tuple[dict[str, list[str]], dict[int, dict[str, str]]]:
@@ -345,7 +345,13 @@ def _tensorfold(port: int, eps: dict[str, str], rates: Rates, hold: Hold) -> tup
     first = json.loads(eps["/v1/models"])["data"][0]
     c = _prometheus(eps["/metrics"])
     k = lambda name: f"{port}:{name}"
-    decode = rates.rate(k("gen"), c.get("tensorfold:generation_tokens_total"))
+    # `generation_tokens_total` only moves when a request finishes, so it reads 0 while the engine
+    # decodes and then spikes. The live gauge is `generation_tokens_running`; the total is the fallback.
+    gauge = c.get("tensorfold:generation_tokens_running")
+    if gauge is not None:
+        decode = _gauge_rate(rates, k("gen_running"), gauge)
+    else:
+        decode = rates.rate(k("gen"), c.get("tensorfold:generation_tokens_total"))
 
     prefill: float | None = None
     prompt, secs = c.get("tensorfold:prompt_tokens_total"), c.get("tensorfold:request_prefill_time_seconds_sum")
@@ -391,15 +397,32 @@ BACKENDS = (
 )
 
 
-def _llm(bodies: dict[int, dict[str, str]], rates: Rates, hold: Hold) -> tuple[Llm | None, Hold]:
+def _llm(bodies: dict[int, dict[str, str]], rates: Rates, holds: dict[int, Hold]) -> tuple[tuple[Llm, ...], dict[int, Hold]]:
+    llms: list[Llm] = []
+    out: dict[int, Hold] = {}
     for port, eps in bodies.items():
         for backend in BACKENDS:
-            if backend.detect(eps):
-                try:
-                    return backend.parse(port, eps, rates, hold)
-                except Exception:  # the body comes from a model server and can have any shape
-                    return None, None
-    return None, None
+            if not backend.detect(eps):
+                continue
+            try:
+                llm, hold = backend.parse(port, eps, rates, holds.get(port))
+            except Exception:  # the body comes from a model server and can have any shape
+                break
+            llms.append(llm)
+            if hold is not None:
+                out[port] = hold
+            break
+    return tuple(llms), out
+
+
+def _gauge_rate(rates: Rates, key: str, value: float) -> float | None:
+    """Live tokens/s from a counter of in-flight work.
+
+    The gauge falls back to zero when a request ends, so a drop means "nothing running now", not a
+    counter reset: clamp it to 0 and keep the value as the new seed.
+    """
+    d = rates.delta(key, value, clamp=True)
+    return None if d is None else d[0] / d[1]
 
 
 def _round(v: float | None) -> float | None:

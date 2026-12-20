@@ -2,12 +2,14 @@
 
 import dataclasses
 import json
+import math
 import os
 import re
 import select
 import selectors
 import signal
 import socket
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -16,7 +18,9 @@ import tomllib
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import parse_qs
 
+from history import FleetSample, History, SparkSample
 from parse import Reading, parse_sample
 
 HERE = Path(__file__).resolve().parent
@@ -243,13 +247,13 @@ def spark_view(spark: SparkConfig, link: Link) -> dict:
         case Online(reading):
             state, error, sampled_at = "online", None, reading.t
             hw = dataclasses.asdict(reading.hw)
-            llm = dataclasses.asdict(reading.llm) if reading.llm else None
+            llms = [dataclasses.asdict(m) for m in reading.llms]
         case Offline(error):
-            state, sampled_at, hw, llm = "offline", None, None, None
+            state, sampled_at, hw, llms = "offline", None, None, []
         case Connecting():
-            state, error, sampled_at, hw, llm = "connecting", None, None, None, None
+            state, error, sampled_at, hw, llms = "connecting", None, None, [], []
     return {"name": spark.name, "host": spark.host, "worker_of": spark.worker_of, "link": state,
-            "error": error, "sampled_at": sampled_at, "hw": hw, "llm": llm}
+            "error": error, "sampled_at": sampled_at, "hw": hw, "llms": llms}
 
 
 def snapshot(config: Config, collectors: list[Collector]) -> dict:
@@ -257,7 +261,70 @@ def snapshot(config: Config, collectors: list[Collector]) -> dict:
             "sparks": [spark_view(c.spark, c.link) for c in collectors]}
 
 
-def make_handler(config: Config, collectors: list[Collector]):
+def history_rows(snap: dict) -> tuple[FleetSample, tuple[SparkSample, ...]]:
+    """Build one fleet row and one row per Spark from a snapshot."""
+    ts = snap["generated_at"]
+    online = [s for s in snap["sparks"] if s["link"] == "online"]
+    decodes = [m["decode_tps"] for s in online if not s.get("worker_of")
+               for m in (s.get("llms") or []) if m.get("decode_tps") is not None]
+    powers = [s["hw"]["gpu"]["power_w"] for s in online if s["hw"]["gpu"]["power_w"] is not None]
+    mems = [s["hw"]["mem"]["used_mb"] for s in online if s["hw"]["mem"]["used_mb"] is not None]
+    temps = [s["hw"]["gpu"]["temp_c"] for s in online if s["hw"]["gpu"]["temp_c"] is not None]
+    fleet = FleetSample(
+        ts=ts,
+        decode_tps=sum(decodes) if decodes else None,
+        power_w=sum(powers) if powers else None,
+        mem_used_mb=sum(mems) if mems else None,
+        gpu_temp_c=max(temps) if temps else None,
+        online=len(online),
+        sparks=len(snap["sparks"]),
+    )
+    sparks = []
+    for s in snap["sparks"]:
+        if s["link"] == "online":
+            hw = s["hw"]
+            llms = s.get("llms") or []
+            decodes_s = [m["decode_tps"] for m in llms if m.get("decode_tps") is not None]
+            sparks.append(SparkSample(
+                ts=ts, spark=s["name"], online=True,
+                decode_tps=sum(decodes_s) if decodes_s else None,
+                power_w=hw["gpu"]["power_w"], mem_used_mb=hw["mem"]["used_mb"],
+                gpu_temp_c=hw["gpu"]["temp_c"],
+            ))
+        else:
+            sparks.append(SparkSample(ts, s["name"], False, None, None, None, None))
+    return fleet, tuple(sparks)
+
+
+class Recorder(threading.Thread):
+    """Writes one fleet sample per interval to SQLite, independent of dashboard clients."""
+
+    def __init__(self, config: Config, collectors: list[Collector], history: History):
+        super().__init__(name="recorder", daemon=True)
+        self.config, self.collectors, self.history = config, collectors, history
+        self.stopping = threading.Event()
+
+    def run(self):
+        deadline = time.monotonic()
+        while not self.stopping.is_set():
+            try:
+                fleet, sparks = history_rows(snapshot(self.config, self.collectors))
+                self.history.record(fleet, sparks)
+            except Exception as e:  # keep recording after a transient error
+                print(f"recorder: {type(e).__name__}: {e}", flush=True)
+            deadline += self.config.interval
+            delay = deadline - time.monotonic()
+            if delay < 0:
+                deadline = time.monotonic()
+                delay = 0
+            if self.stopping.wait(delay):
+                break
+
+    def stop(self):
+        self.stopping.set()
+
+
+def make_handler(config: Config, collectors: list[Collector], history: History | None = None):
     events_slots = threading.Semaphore(MAX_EVENTS)
 
     class Handler(BaseHTTPRequestHandler):
@@ -275,15 +342,43 @@ def make_handler(config: Config, collectors: list[Collector]):
             self.wfile.write(body)
 
         def do_GET(self):
-            path = self.path.split("?", 1)[0]
+            path, _, query = self.path.partition("?")
             if path == "/":
                 self.send((HERE / "index.html").read_bytes(), "text/html; charset=utf-8")
             elif path == "/api/snapshot":
                 self.send(json.dumps(snapshot(config, collectors)).encode(), "application/json")
+            elif path == "/api/history":
+                if history is None:
+                    self.send_error(503, "history is not enabled")
+                else:
+                    self.history(query)
             elif path == "/events":
                 self.events()
             else:
                 self.send_error(404)
+
+        def history(self, query: str):
+            try:
+                qs = parse_qs(query)
+
+                def number(name: str, default: float) -> float:
+                    raw = qs.get(name, [None])[0]
+                    if raw is None:
+                        return default
+                    value = float(raw)
+                    if not math.isfinite(value):
+                        raise ValueError(f"{name} must be a finite number")
+                    return value
+
+                now = time.time()
+                to_ts = number("to", now)
+                from_ts = number("from", to_ts - 86400)
+                buckets = int(number("buckets", 600))
+                result = history.query(from_ts, to_ts, buckets)
+            except (ValueError, TypeError) as e:
+                self.send_error(400, str(e))
+                return
+            self.send(json.dumps(result).encode(), "application/json")
 
         def events(self):
             if not events_slots.acquire(blocking=False):
@@ -316,12 +411,20 @@ def main():
         sys.exit(f"config error: {e}")
     collectors = [Collector(s, config.interval) for s in config.sparks]
     try:
-        server = ThreadingHTTPServer((config.bind, config.port), make_handler(config, collectors))
+        history = History(path.parent / "data" / "sparkwatch.db")
+    except (OSError, sqlite3.Error) as e:
+        sys.exit(f"cannot open history database: {e}")
+    try:
+        server = ThreadingHTTPServer((config.bind, config.port),
+                                     make_handler(config, collectors, history))
     except OSError as e:
+        history.close()
         sys.exit(f"cannot listen on {config.bind}:{config.port}: {e.strerror}")
     server.daemon_threads = True
+    recorder = Recorder(config, collectors, history)
     for c in collectors:
         c.start()
+    recorder.start()
     # A shell starts background jobs with SIGINT ignored; restore it so Ctrl-C and kill -INT always stop us cleanly.
     signal.signal(signal.SIGINT, signal.default_int_handler)
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
@@ -331,11 +434,14 @@ def main():
     except KeyboardInterrupt:
         pass
     finally:
+        recorder.stop()
         for c in collectors:
             c.stop()
+        recorder.join(timeout=3)
         for c in collectors:
             c.join(timeout=3)
         server.server_close()
+        history.close()
 
 
 if __name__ == "__main__":
