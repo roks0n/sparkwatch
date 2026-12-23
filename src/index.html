@@ -32,6 +32,7 @@ h1 { margin: 0; font-size: 30px; letter-spacing: -.02em; }
 .sub { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; color: var(--muted); margin: 6px 0 20px; }
 .pill { border-radius: 999px; padding: 2px 10px; font-size: 13px; }
 .pill.ok { background: color-mix(in srgb, var(--success) 16%, transparent); color: var(--success); }
+.pill.warn { background: color-mix(in srgb, var(--warning) 16%, transparent); color: var(--warning); }
 .pill.bad { background: color-mix(in srgb, var(--danger) 16%, transparent); color: var(--danger); }
 #lost { display: none; margin: 0 0 16px; padding: 10px 14px; border-radius: 12px; border: 1px solid var(--danger); color: var(--danger); }
 body.stale main > :not(#lost) { opacity: .45; }
@@ -65,12 +66,46 @@ hr { border: 0; border-top: 1px solid var(--border); margin: 14px 0; }
 .worker .chip { background: var(--track); color: var(--text); }
 .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; font-size: 13px; color: var(--muted); }
 .pair .num { color: var(--text); font-size: 14px; display: block; margin-top: 2px; }
-.model { display: flex; align-items: center; gap: 8px; margin-top: 14px; padding: 10px 12px; border-radius: 12px;
+.model { display: flex; flex-direction: column; gap: 8px; margin-top: 14px; padding: 10px 12px; border-radius: 12px;
   border: 1px solid color-mix(in srgb, var(--accent) 40%, var(--border)); background: color-mix(in srgb, var(--accent) 6%, var(--surface)); }
-.model .mono { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.model-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.model-head .mono { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
 .model .pill { background: var(--track); color: var(--muted); font-family: var(--mono); font-size: 12px; white-space: nowrap; }
+.model .pill.warn { background: color-mix(in srgb, var(--warning) 16%, transparent); color: var(--warning); }
 .models { display: flex; flex-direction: column; gap: 8px; margin-top: 14px; }
 .models .model { margin-top: 0; }
+.model-clients { border-top: 1px solid color-mix(in srgb, var(--border) 75%, transparent); padding-top: 8px; display: flex; flex-direction: column; gap: 6px; }
+.model-clients-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; }
+.client-label { font-size: 11px; font-weight: 600; letter-spacing: .06em; color: var(--muted); text-transform: uppercase; }
+.client-empty { font-size: 12px; color: var(--muted); }
+.client-warn { font-size: 11px; color: var(--warning); }
+.client-list { display: flex; flex-direction: column; gap: 6px; }
+.client-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; min-width: 0; font-size: 12px; }
+.client-id { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; min-width: 0; flex: 1; }
+.client-name { font-weight: 600; color: var(--text); overflow-wrap: anywhere; }
+.client-meta { color: var(--muted); overflow-wrap: anywhere; }
+.client-ip { color: var(--muted); font-size: 11px; overflow-wrap: anywhere; }
+.client-conn { flex: none; }
+.clients-panel { margin-top: 24px; }
+.clients-head { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
+.clients-head h2 { margin: 2px 0 0; font-size: 20px; letter-spacing: -.01em; }
+.clients-note { margin: 4px 0 0; font-size: 12px; color: var(--muted); }
+.clients-badges { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.clients-badges .pill { background: var(--track); color: var(--muted); }
+.clients-badges .pill.ok { background: color-mix(in srgb, var(--success) 16%, transparent); color: var(--success); }
+.clients-badges .pill.warn { background: color-mix(in srgb, var(--warning) 16%, transparent); color: var(--warning); }
+.fleet-clients-list { display: flex; flex-direction: column; }
+.fleet-client-row { display: grid; grid-template-columns: minmax(170px, 1.3fr) minmax(120px, 1fr) minmax(200px, 1.8fr) minmax(72px, auto); gap: 8px 14px; align-items: center; padding: 10px 0; border-top: 1px solid var(--border); min-width: 0; }
+.fleet-client-row:first-child { border-top: 0; padding-top: 2px; }
+.fleet-client-row:last-child { padding-bottom: 2px; }
+.fleet-client-head { padding-top: 0; padding-bottom: 8px; }
+.fc-client, .fc-meta { min-width: 0; }
+.fc-meta { font-size: 13px; overflow-wrap: anywhere; }
+.fc-meta .muted { color: var(--muted); }
+.fc-targets { display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; }
+.target-pill { background: var(--track); color: var(--text); font-size: 11px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fc-conn { text-align: right; font-weight: 600; font-size: 14px; white-space: nowrap; }
+.fleet-client-head .num { text-align: right; }
 .quiet { color: var(--muted); padding: 24px 0; text-align: center; }
 .error { color: var(--danger); font-family: var(--mono); font-size: 13px; word-break: break-word; }
 .kpis { margin-top: 16px; }
@@ -97,6 +132,14 @@ hr { border: 0; border-top: 1px solid var(--border); margin: 14px 0; }
 .chart-tip { position: absolute; top: 0; left: 0; display: none; white-space: nowrap; pointer-events: none;
   font-size: 12px; padding: 4px 8px; border-radius: 8px; background: var(--text); color: var(--surface); z-index: 2; }
 .chart-empty { color: var(--muted); font-size: 13px; padding: 68px 0; text-align: center; }
+@media (max-width: 720px) {
+  .fleet-client-head { display: none; }
+  .fleet-client-row { grid-template-columns: 1fr auto; }
+  .fc-client { grid-column: 1; }
+  .fc-conn { grid-column: 2; grid-row: 1; align-self: start; }
+  .fc-meta { grid-column: 1 / -1; }
+  .fc-targets { grid-column: 1 / -1; }
+}
 @media (max-width: 520px) {
   .history-grid { grid-template-columns: 1fr; }
   .ranges button { padding: 4px 10px; }
@@ -110,6 +153,17 @@ hr { border: 0; border-top: 1px solid var(--border); margin: 14px 0; }
   <div class="sub" id="sub"></div>
   <div class="grid" id="cards"></div>
   <div class="grid kpis" id="kpis"></div>
+  <section class="clients-panel" id="clients-panel">
+    <div class="clients-head">
+      <div>
+        <div class="label">Connected clients</div>
+        <h2>Established TCP connections</h2>
+        <p class="clients-note">Live TCP sockets to serving model ports, not active prompts or request counts. Keepalive sockets can stay open while idle.</p>
+      </div>
+      <div class="clients-badges" id="clients-badges"></div>
+    </div>
+    <div class="card" id="clients-body"><div class="quiet">Waiting for samples…</div></div>
+  </section>
   <section class="history">
     <div class="history-head">
       <div>
@@ -220,6 +274,233 @@ function workerBlock(head) {
   return add(el("div", "worker"), el("div", "label", "Worker of"), chip, el("div", "unit", line));
 }
 
+function plural(n, one, many) { return `${n} ${n === 1 ? one : many}`; }
+
+function modelClientsState(spark, port) {
+  const c = spark.clients;
+  const key = String(port);
+  if (!c || c.status !== "ok" || !c.ports || !Object.prototype.hasOwnProperty.call(c.ports, key)) {
+    return { available: false, tailscale: null, peers: [], truncated: false };
+  }
+  const peers = Array.isArray(c.ports[key]) ? c.ports[key] : null;
+  if (!peers) return { available: false, tailscale: null, peers: [], truncated: false };
+  const truncated = Array.isArray(c.truncated_ports) && c.truncated_ports.some(p => String(p) === key);
+  return { available: true, tailscale: c.tailscale ?? null, peers, truncated };
+}
+
+function secondaryIpText(ips, hasDevice, ipsTruncated) {
+  const shown = hasDevice ? ips : ips.slice(1);
+  if (!shown.length) return ipsTruncated ? "(+more IPs)" : null;
+  return shown.join(", ") + (ipsTruncated ? " (+more)" : "");
+}
+
+function modelClientRow(peer) {
+  const ips = Array.isArray(peer.ips) ? peer.ips.filter(Boolean) : [];
+  const primary = peer.device || ips[0] || dash;
+  const metaParts = [peer.os, peer.owner].filter(Boolean);
+  const idCol = el("div", "client-id");
+  idCol.append(el("span", peer.device ? "client-name" : "client-name mono", primary));
+  if (metaParts.length) idCol.append(el("span", "client-meta", metaParts.join(" · ")));
+  const extraIps = secondaryIpText(ips, Boolean(peer.device), Boolean(peer.ips_truncated));
+  if (extraIps) idCol.append(el("span", "client-ip mono", extraIps));
+  const conn = el("span", "pill client-conn num", `${peer.connections} TCP`);
+  conn.title = "Established TCP connections (not active prompts)";
+  return add(el("div", "client-row"), idCol, conn);
+}
+
+function modelClientsBlock(spark, m) {
+  const state = modelClientsState(spark, m.port);
+  const box = el("div", "model-clients");
+  const hdr = el("div", "model-clients-head");
+  const lbl = el("span", "client-label", "Established TCP connections");
+  lbl.title = "Established TCP sockets on this model port (not active prompts)";
+  hdr.append(lbl);
+  if (!state.available) {
+    hdr.append(el("span", "pill warn", "Unavailable"));
+    return add(box, hdr);
+  }
+  if (!state.peers.length && !state.truncated) {
+    hdr.append(el("span", "client-empty", "None"));
+    return add(box, hdr);
+  }
+  const totalConn = state.peers.reduce((a, p) => a + (p.connections || 0), 0);
+  if (state.truncated) {
+    const capPill = el("span", "pill warn num", `${state.peers.length}+ peers · ${totalConn}+ TCP`);
+    capPill.title = "Lower bound: port exceeded the 64-peer display cap";
+    hdr.append(capPill);
+  } else {
+    hdr.append(el("span", "pill num", `${plural(state.peers.length, "peer", "peers")} · ${totalConn} TCP`));
+  }
+  box.append(hdr);
+  if (state.truncated) {
+    box.append(el("div", "client-warn", "Showing top 64 peers — peer and TCP counts are lower bounds"));
+  }
+  if (state.tailscale === "unavailable" && state.peers.some(p => p.tailscale && !p.device)) {
+    box.append(el("div", "client-warn", "Tailscale metadata unavailable — IP fallback"));
+  }
+  const list = el("div", "client-list");
+  for (const peer of state.peers) list.append(modelClientRow(peer));
+  return add(box, list);
+}
+
+function aggregateFleetClients(sparks) {
+  const serving = sparks.filter(s => s.link === "online" && !s.worker_of && (s.llms?.length > 0));
+  let totalModels = 0, coveredModels = 0, unavailableSparks = 0, tsUnavailableSparks = 0, truncatedModels = 0;
+  const peers = [];
+
+  for (const s of serving) {
+    let sparkMissing = false;
+    let sparkTsFallback = false;
+    for (const m of s.llms) {
+      totalModels++;
+      const st = modelClientsState(s, m.port);
+      if (!st.available) {
+        sparkMissing = true;
+        continue;
+      }
+      coveredModels++;
+      if (st.truncated) truncatedModels++;
+      if (st.tailscale === "unavailable" && st.peers.some(p => p.tailscale && !p.device)) {
+        sparkTsFallback = true;
+      }
+      for (const peer of st.peers) {
+        const ips = Array.isArray(peer.ips) ? peer.ips.filter(Boolean) : [];
+        if (!ips.length || !(peer.connections > 0)) continue;
+        const matches = peers.filter(p => ips.some(ip => p.ips.has(ip)));
+        let agg;
+        if (!matches.length) {
+          agg = { ips: new Set(), ipOrder: [], device: null, os: null, owner: null, tailscale: false, ipsTruncated: false, connections: 0, targets: [] };
+          peers.push(agg);
+        } else {
+          agg = matches[0];
+          for (let i = 1; i < matches.length; i++) {
+            const other = matches[i];
+            for (const ip of other.ipOrder) if (!agg.ips.has(ip)) { agg.ips.add(ip); agg.ipOrder.push(ip); }
+            if (!agg.device && other.device) agg.device = other.device;
+            if (!agg.os && other.os) agg.os = other.os;
+            if (!agg.owner && other.owner) agg.owner = other.owner;
+            if (other.tailscale) agg.tailscale = true;
+            if (other.ipsTruncated) agg.ipsTruncated = true;
+            agg.connections += other.connections;
+            agg.targets.push(...other.targets);
+            peers.splice(peers.indexOf(other), 1);
+          }
+        }
+        for (const ip of ips) if (!agg.ips.has(ip)) { agg.ips.add(ip); agg.ipOrder.push(ip); }
+        if (!agg.device && peer.device) agg.device = peer.device;
+        if (!agg.os && peer.os) agg.os = peer.os;
+        if (!agg.owner && peer.owner) agg.owner = peer.owner;
+        if (peer.tailscale) agg.tailscale = true;
+        if (peer.ips_truncated) agg.ipsTruncated = true;
+        agg.connections += peer.connections;
+        agg.targets.push({ spark: s.name, model: m.model, port: m.port, connections: peer.connections });
+      }
+    }
+    if (sparkMissing) unavailableSparks++;
+    if (sparkTsFallback) tsUnavailableSparks++;
+  }
+
+  for (const p of peers) {
+    p.ipOrder.sort((a, b) => (Number(a.includes(":")) - Number(b.includes(":"))) || a.localeCompare(b));
+    p.targets.sort((a, b) => b.connections - a.connections || a.spark.localeCompare(b.spark) || a.port - b.port);
+  }
+  peers.sort((a, b) => b.connections - a.connections || (a.device || "").localeCompare(b.device || "") || (a.ipOrder[0] || "").localeCompare(b.ipOrder[0] || ""));
+
+  return {
+    servingSparks: serving.length,
+    reportingSparks: serving.length - unavailableSparks,
+    unavailableSparks,
+    tsUnavailableSparks,
+    truncatedModels,
+    totalModels,
+    coveredModels,
+    peers,
+    totalConnections: peers.reduce((a, p) => a + p.connections, 0),
+  };
+}
+
+function renderFleetClients(sparks) {
+  const f = aggregateFleetClients(sparks);
+  const badges = document.getElementById("clients-badges");
+  const body = document.getElementById("clients-body");
+  const pills = [];
+
+  if (f.servingSparks === 0) {
+    badges.replaceChildren();
+    body.replaceChildren(el("div", "quiet", "No models serving."));
+    return;
+  }
+
+  if (f.coveredModels === 0) {
+    pills.push(el("span", "pill warn", "Unavailable"));
+  } else {
+    const isLowerBound = f.truncatedModels > 0 || f.coveredModels < f.totalModels;
+    const countText = f.truncatedModels > 0
+      ? `${f.peers.length}+ ${f.peers.length === 1 ? "peer" : "peers"} · ${f.totalConnections}+ TCP`
+      : `${plural(f.peers.length, "peer", "peers")} · ${f.totalConnections} TCP`;
+    const countPill = el("span", "pill num " + (f.truncatedModels > 0 ? "warn" : (f.peers.length ? "ok" : "")), countText);
+    if (isLowerBound) countPill.title = "Lower bound: not all peers or serving ports are included";
+    pills.push(countPill);
+    if (f.truncatedModels > 0) {
+      pills.push(el("span", "pill warn", `Capped · lower bound (${plural(f.truncatedModels, "port", "ports")} >64 peers)`));
+    }
+    if (f.coveredModels < f.totalModels) {
+      const detail = f.servingSparks > 1 && f.reportingSparks > 0
+        ? `${f.reportingSparks}/${f.servingSparks} serving Sparks`
+        : `${f.coveredModels}/${f.totalModels} models`;
+      pills.push(el("span", "pill warn", `Partial · ${detail}`));
+    }
+    if (f.tsUnavailableSparks > 0) {
+      pills.push(el("span", "pill warn", `Tailscale metadata unavailable on ${plural(f.tsUnavailableSparks, "Spark", "Sparks")}`));
+    }
+  }
+  badges.replaceChildren(...pills);
+
+  if (f.coveredModels === 0) {
+    body.replaceChildren(el("div", "quiet", "Established TCP connection data is unavailable on all serving Sparks."));
+    return;
+  }
+  if (!f.peers.length && f.truncatedModels === 0) {
+    const msg = f.coveredModels < f.totalModels
+      ? `No established TCP connections on reporting Sparks (unavailable on ${plural(f.unavailableSparks, "other serving Spark", "other serving Sparks")}).`
+      : "No established TCP connections to serving model ports.";
+    body.replaceChildren(el("div", "quiet", msg));
+    return;
+  }
+
+  const list = el("div", "fleet-clients-list");
+  list.append(add(el("div", "fleet-client-row fleet-client-head"),
+    el("span", "label", "Client"),
+    el("span", "label", "OS / Owner"),
+    el("span", "label", "Connected models"),
+    el("span", "label num", "TCP")));
+
+  for (const p of f.peers) {
+    const clientCell = el("div", "fc-client");
+    const primary = p.device || p.ipOrder[0] || dash;
+    clientCell.append(el("div", p.device ? "client-name" : "client-name mono", primary));
+    const extraIps = secondaryIpText(p.ipOrder, Boolean(p.device), Boolean(p.ipsTruncated));
+    if (extraIps) clientCell.append(el("div", "client-ip mono", extraIps));
+
+    const metaCell = el("div", "fc-meta");
+    const metaParts = [p.os, p.owner].filter(Boolean);
+    metaCell.append(el("span", metaParts.length ? "" : "muted", metaParts.length ? metaParts.join(" · ") : dash));
+
+    const targetsCell = el("div", "fc-targets");
+    for (const t of p.targets) {
+      const chip = el("span", "pill target-pill mono", `${t.spark} · ${t.model} (${t.connections})`);
+      chip.title = `${t.spark} :${t.port} · ${t.model} · ${plural(t.connections, "established TCP connection", "established TCP connections")}`;
+      targetsCell.append(chip);
+    }
+
+    const connCell = el("div", "fc-conn num", `${p.connections} TCP`);
+    connCell.title = "Total established TCP connections across reporting Sparks (not active prompts)";
+
+    list.append(add(el("div", "fleet-client-row"), clientCell, metaCell, targetsCell, connCell));
+  }
+  body.replaceChildren(list);
+}
+
 function card(spark, byName, heads) {
   const c = el("div", "card " + spark.link);
   const head = add(el("div", "head"), el("span", "dot " + spark.link), el("span", "name", spark.name));
@@ -255,10 +536,10 @@ function card(spark, byName, heads) {
   if (llms.length && !spark.worker_of) {
     const models = el("div", "models");
     for (const m of llms) {
-      const row = add(el("div", "model"), el("span", "mono", m.model));
+      const row = add(el("div", "model-head"), el("span", "mono", m.model));
       if (m.context) row.append(el("span", "pill", Math.round(m.context / 1024) + "k ctx"));
       if (m.decode_tps != null) row.append(el("span", "pill", fmt(m.decode_tps) + " tok/s"));
-      models.append(row);
+      models.append(add(el("div", "model"), row, modelClientsBlock(spark, m)));
     }
     c.append(models);
   }
@@ -350,6 +631,7 @@ function render(snap) {
     kpi("Fleet decode", fmt(decode), "tok/s", null, history.decode, "var(--accent)", v => fmt(v, v >= 100 ? 0 : 1) + " tok/s"),
     kpi("Fleet power · GPU draw only", fmt(power, 0), "W", null, history.power, "var(--violet)", v => fmt(v, 0) + " W"),
     kpi("Memory in use", usedMb == null ? dash : gb(usedMb), "GB", memPct, history.mem, "var(--info)", v => fmt(v, 1) + " GB"));
+  renderFleetClients(sparks);
 }
 
 const HISTORY_RANGES = [["1h", 3600], ["6h", 21600], ["24h", 86400], ["7d", 604800], ["30d", 2592000], ["All", null]];

@@ -132,13 +132,24 @@ Each card covers one Spark:
 - **Memory**, split into the model's GPU memory and the rest of the system.
 - **GPU** use, temperature, power, and clock.
 - **CPU** use and temperature, load, disk, and uptime.
-- **The LLMs**, when any are running: each model's name, context window, and running/queued requests. Decode is how fast a model writes its answer; prefill is how fast it reads the prompt. Both are in tokens per second. A Spark can serve several models at once; every port in `llm_ports` is probed, and each model gets its own row with its own decode rate.
+- **The LLMs**, when any are running: each model's name, context window, and running/queued requests. Decode is how fast a model writes its answer; prefill is how fast it reads the prompt. Both are in tokens per second. A Spark can serve several models at once; every port in `llm_ports` is probed, and each model gets its own row with its own decode rate and established TCP client connections.
 
 A worker card shows its head's models. A row of fleet totals adds up decode rate across all models, GPU power, and memory across all Sparks, each with a sparkline.
+
+The **Connected clients** panel lists established TCP connections to serving model ports across the fleet (skipping workers so head models are not double-counted).
 
 The History section shows charts of fleet decode, fleet GPU power draw, memory in use, and GPU temperature over ranges from one hour to all stored samples. Hover a chart to see the exact local date and time. This shows when the model was active and how the fleet behaved at that time.
 
 If a Spark stops answering, its card dims and reconnects on its own, backing off 2, 5, 15, then 30 seconds.
+
+## Connected clients
+
+When a configured `llm_ports` entry answers with a validated model payload (non-empty `/v1/models` `data[0].id`, or valid llama.cpp `/slots` + `/props` model metadata), the sampler optionally inspects established TCP sockets on those validated ports only. Ports returning empty or non-model HTTP responses are excluded before `ss` or `tailscale` runs. Any non-loopback remote peer IP is included (both Tailscale IPs in `100.64.0.0/10` / `fd7a:115c:a1e0::/48` and non-Tailscale socket IPs such as LAN peers). Tailscale peer IPs are optionally enriched with device name (first DNS label), OS, and non-email owner display name; non-Tailscale IPs appear by IP address only.
+
+- **Requirements on the Spark.** `python3` (standard library only) and `ss` (from `iproute2`) on `PATH` are needed to list established TCP connections; `tailscale` CLI access to `tailscale status --json` is optional for Tailscale peer metadata. Missing commands, denied access, timeouts, or unrecognizable `ss` output mark client data as unavailable (never `0`) without affecting hardware or model metrics. If `tailscale` is unavailable, connected peers still appear by IP address.
+- **Privacy (client metadata scope).** Filtering runs on the Spark before output is sent. For client metadata, Sparkwatch never emits raw `tailscale status --json`, unconnected tailnet peers, `LoginName`, email-like host or owner strings, owner display names matching `LoginName`, node keys, or tailnet DNS suffixes. Client connection data is live-only in `/api/snapshot` and `/events`; nothing is written to SQLite history or disk. Sparkwatch has no authentication: anyone who can reach the dashboard, `/api/snapshot`, or `/events` can see connected peer IPs, device names, OS, and owner display names alongside the rest of the dashboard (keep `bind = "127.0.0.1"` unless you intend to expose it).
+- **Caps, partial totals, and fleet merging.** Each port is capped at the top 64 connected peers (by TCP connection count) and 8 IPs per peer. When a port exceeds 64 peers, a truncation flag is returned and both the model card and fleet panel label peer and TCP counts as capped lower bounds (`+`). The fleet panel skips `worker_of` Sparks and merges peers across Sparks by overlapping IP address (so a peer resolved by Tailscale on one Spark and shown by IP fallback on another appears once, while separate non-overlapping IPs remain separate).
+- **Limitations.** This shows **established TCP connections**, not active prompts, request counts, client agents, or geographic locations. HTTP keepalive connections can stay open while idle, and short requests can open and close between samples. Loopback connections (including Sparkwatch's own local probes) are excluded. Idle Sparks with no serving models skip socket and Tailscale inspection completely.
 
 ## Model servers
 

@@ -21,12 +21,13 @@ from pathlib import Path
 from urllib.parse import parse_qs
 
 from history import FleetSample, History, SparkSample
-from parse import Reading, parse_sample
+from parse import Clients, Reading, parse_sample
 
 HERE = Path(__file__).resolve().parent
 SCRIPT = (HERE / "sample.sh").read_bytes()
 SSH_OPTS = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=2"]
 BACKOFF_S = (2, 5, 15, 30)
+CLIENT_HELPER_PATIENCE_S = 5  # reserves sample.sh's 4 s optional client helper timeout + margin
 HOST_RE = re.compile(r"^[A-Za-z0-9_.@-]+$")
 
 
@@ -144,68 +145,164 @@ class Collector(threading.Thread):
             self.proc = proc = subprocess.Popen(self.command(), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         except OSError as e:
             return False, str(e)
-        try:
-            proc.stdin.write(SCRIPT)
-            proc.stdin.close()
-        except BrokenPipeError:
-            pass
         sel = selectors.DefaultSelector()
-        sel.register(proc.stdout, selectors.EVENT_READ)
-        sel.register(proc.stderr, selectors.EVENT_READ)
         out, err, memory, got = b"", b"", None, False
-        patience = 3 * self.interval + 8
+        helper_patience = CLIENT_HELPER_PATIENCE_S if self.spark.llm_ports else 0
+        patience = 3 * self.interval + 8 + helper_patience
         deadline = time.monotonic() + patience
         error = ""
+        stdin_open = False
+        stderr_open = False
+        stdin_view = memoryview(SCRIPT)
+        stdin_pos = 0
+
+        def close_stdin():
+            nonlocal stdin_open
+            if not stdin_open:
+                return
+            stdin_open = False
+            try:
+                sel.unregister(proc.stdin)
+            except (KeyError, ValueError):
+                pass
+            try:
+                proc.stdin.close()
+            except OSError:
+                pass
+
         try:
+            if proc.stdin is not None:
+                os.set_blocking(proc.stdin.fileno(), False)
+                if stdin_view:
+                    sel.register(proc.stdin, selectors.EVENT_WRITE)
+                    stdin_open = True
+                else:
+                    try:
+                        proc.stdin.close()
+                    except OSError:
+                        pass
+            os.set_blocking(proc.stdout.fileno(), False)
+            os.set_blocking(proc.stderr.fileno(), False)
+            sel.register(proc.stdout, selectors.EVENT_READ)
+            sel.register(proc.stderr, selectors.EVENT_READ)
+            stderr_open = True
             while not self.stopping.is_set():
-                ready = sel.select(timeout=max(0.0, min(1.0, deadline - time.monotonic())))
-                if time.monotonic() > deadline:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
                     error = f"no sample for {patience:g} s"
                     break
+                ready = sel.select(timeout=min(1.0, remaining))
+                if self.stopping.is_set():
+                    break
+                if not ready:
+                    if time.monotonic() >= deadline:
+                        error = f"no sample for {patience:g} s"
+                        break
+                    continue
                 eof = False
                 for key, _ in ready:
-                    chunk = os.read(key.fd, 65536)
+                    if key.fileobj is proc.stdin:
+                        try:
+                            written = os.write(key.fd, stdin_view[stdin_pos:])
+                        except BlockingIOError:
+                            continue
+                        except OSError:
+                            close_stdin()
+                            continue
+                        if written <= 0:
+                            close_stdin()
+                            continue
+                        stdin_pos += written
+                        if stdin_pos >= len(stdin_view):
+                            close_stdin()
+                        continue
+                    try:
+                        chunk = os.read(key.fd, 65536)
+                    except BlockingIOError:
+                        continue
+                    except OSError:
+                        chunk = b""
                     if key.fileobj is proc.stderr:
-                        err = (err + chunk)[-2000:]
-                        if not chunk:
+                        if chunk:
+                            err = (err + chunk)[-2000:]
+                        else:
+                            stderr_open = False
                             sel.unregister(proc.stderr)
                     elif not chunk:
+                        sel.unregister(proc.stdout)
                         eof = True
                     else:
                         out += chunk
                 *samples, out = out.split(b"\n__END__\n")
                 for raw in samples:
                     try:
-                        reading, memory = parse_sample(raw.decode(errors="replace"), memory, self.interval)
+                        reading, memory = parse_sample(
+                            raw.decode(errors="replace"),
+                            memory,
+                            self.interval,
+                            extra_dt=helper_patience,
+                        )
                         self.link = Online(reading)
                         got = True
                     except ValueError as e:
                         self.link = Offline(str(e))
                     deadline = time.monotonic() + patience
                 if eof:
+                    if self.stopping.is_set():
+                        break
+                    close_stdin()
                     try:
                         proc.wait(timeout=5)
                     except subprocess.TimeoutExpired:
                         pass
+                    if stderr_open:
+                        while True:
+                            try:
+                                chunk = os.read(proc.stderr.fileno(), 65536)
+                            except (BlockingIOError, OSError):
+                                break
+                            if not chunk:
+                                break
+                            err = (err + chunk)[-2000:]
                     error = _first_error(err) or f"connection ended (exit {proc.returncode})"
                     break
         finally:
             sel.close()
             _reap(proc)
+            self.proc = None
         return got, error
 
     def stop(self):
         self.stopping.set()
-        if self.proc and self.proc.poll() is None:
-            self.proc.kill()
+        proc = self.proc
+        if proc and proc.poll() is None:
+            try:
+                proc.kill()
+            except OSError:
+                pass
 
 
 def _reap(proc: subprocess.Popen):
+    if proc.stdin is not None:
+        try:
+            proc.stdin.close()
+        except OSError:
+            pass
     if proc.poll() is None:
-        proc.kill()
-        proc.wait()
+        try:
+            proc.kill()
+        except OSError:
+            pass
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            pass
     for f in (proc.stdout, proc.stderr):
-        f.close()
+        if f is not None:
+            try:
+                f.close()
+            except OSError:
+                pass
 
 
 def _first_error(err: bytes) -> str:
@@ -242,18 +339,44 @@ def _peer_gone(sock) -> bool:
         return True
 
 
+def _clients_view(clients: Clients | None) -> dict | None:
+    if clients is None:
+        return None
+    return {
+        "status": clients.status,
+        "tailscale": clients.tailscale,
+        "ports": {
+            str(port): [
+                {
+                    "ips": list(c.ips),
+                    "connections": c.connections,
+                    "device": c.device,
+                    "os": c.os,
+                    "owner": c.owner,
+                    "tailscale": c.tailscale,
+                    "ips_truncated": c.ips_truncated,
+                }
+                for c in peers
+            ]
+            for port, peers in clients.ports.items()
+        },
+        "truncated_ports": [str(port) for port in clients.truncated_ports],
+    }
+
+
 def spark_view(spark: SparkConfig, link: Link) -> dict:
     match link:
         case Online(reading):
             state, error, sampled_at = "online", None, reading.t
             hw = dataclasses.asdict(reading.hw)
             llms = [dataclasses.asdict(m) for m in reading.llms]
+            clients = _clients_view(reading.clients)
         case Offline(error):
-            state, sampled_at, hw, llms = "offline", None, None, []
+            state, sampled_at, hw, llms, clients = "offline", None, None, [], None
         case Connecting():
-            state, error, sampled_at, hw, llms = "connecting", None, None, [], []
+            state, error, sampled_at, hw, llms, clients = "connecting", None, None, [], [], None
     return {"name": spark.name, "host": spark.host, "worker_of": spark.worker_of, "link": state,
-            "error": error, "sampled_at": sampled_at, "hw": hw, "llms": llms}
+            "error": error, "sampled_at": sampled_at, "hw": hw, "llms": llms, "clients": clients}
 
 
 def snapshot(config: Config, collectors: list[Collector]) -> dict:

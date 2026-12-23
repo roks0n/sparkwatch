@@ -1,8 +1,10 @@
 """Turn one raw sample from sample.sh into typed hardware and LLM state. Pure functions, no I/O."""
 
+import ipaddress
 import json
 import math
 import re
+import unicodedata
 from dataclasses import dataclass, field
 from typing import Callable, Literal
 
@@ -10,6 +12,11 @@ MARKER = re.compile(r"^__([A-Z]+)(?: (\d+) (\S+))?__$")
 HF_CACHE_PATH = re.compile(r"models--([^/]+?)--([^/]+)/snapshots/")
 PROM_LINE = re.compile(r"^([a-zA-Z_:][\w:]*)(\{[^}]*\})?\s+(\S+)")
 PREFILL_HOLD_S = 20.0
+TS_V4 = ipaddress.ip_network("100.64.0.0/10")
+TS_V6 = ipaddress.ip_network("fd7a:115c:a1e0::/48")
+MAX_CLIENTS_PER_PORT = 64
+MAX_CLIENT_IPS = 8
+MAX_CLIENT_FIELD_LEN = 80
 
 
 @dataclass(frozen=True)
@@ -83,6 +90,25 @@ class Llm:
 
 
 @dataclass(frozen=True)
+class Client:
+    ips: tuple[str, ...]
+    connections: int
+    device: str | None = None
+    os: str | None = None
+    owner: str | None = None
+    tailscale: bool = False
+    ips_truncated: bool = False
+
+
+@dataclass(frozen=True)
+class Clients:
+    status: Literal["ok", "unavailable"]
+    tailscale: Literal["ok", "unavailable", "skipped"] | None = None
+    ports: dict[int, tuple[Client, ...]] = field(default_factory=dict)
+    truncated_ports: tuple[int, ...] = ()
+
+
+@dataclass(frozen=True)
 class Memory:
     """What one sample leaves behind so the next one can compute rates."""
 
@@ -96,6 +122,7 @@ class Reading:
     t: float
     hw: Hw
     llms: tuple[Llm, ...]
+    clients: Clients | None = None
 
 
 class Rates:
@@ -128,17 +155,24 @@ class Rates:
         return None if d is None else d[0] / d[1]
 
 
-def parse_sample(text: str, prev: Memory | None, interval: float) -> tuple[Reading, Memory]:
+def parse_sample(
+    text: str,
+    prev: Memory | None,
+    interval: float,
+    extra_dt: float = 0.0,
+) -> tuple[Reading, Memory]:
     """Parse one sample (the text between two __END__ lines). Raises ValueError on a broken sample."""
     sections, llm_bodies = _split(text)
     try:
         t = float(sections["TIME"][0])
     except (KeyError, IndexError, ValueError):
         raise ValueError("sample has no timestamp") from None
-    rates = Rates(prev, t, max(10.0, 3 * interval))
+    grace = extra_dt if math.isfinite(extra_dt) and extra_dt > 0 else 0.0
+    rates = Rates(prev, t, max(10.0, 3 * interval) + grace)
     hw = _hw(sections, rates)
     llms, hold = _llm(llm_bodies, rates, prev.prefill_hold if prev else {})
-    return Reading(t, hw, llms), Memory(t, rates.seen, hold)
+    clients = _clients(sections.get("CLIENTS"), {m.port for m in llms})
+    return Reading(t, hw, llms, clients), Memory(t, rates.seen, hold)
 
 
 def _split(text: str) -> tuple[dict[str, list[str]], dict[int, dict[str, str]]]:
@@ -152,7 +186,9 @@ def _split(text: str) -> tuple[dict[str, list[str]], dict[int, dict[str, str]]]:
             continue
         current = []
         if m[1] == "LLM" and m[2]:
-            llm.setdefault(int(m[2]), {})[m[3]] = current  # type: ignore[assignment]
+            port = _parse_port(m[2])
+            if port is not None:
+                llm.setdefault(port, {})[m[3]] = current  # type: ignore[assignment]
         else:
             sections[m[1]] = current
     bodies = {port: {ep: "\n".join(lines) for ep, lines in eps.items()} for port, eps in llm.items()}
@@ -423,6 +459,141 @@ def _gauge_rate(rates: Rates, key: str, value: float) -> float | None:
     """
     d = rates.delta(key, value, clamp=True)
     return None if d is None else d[0] / d[1]
+
+
+def _parse_port(raw: object) -> int | None:
+    if type(raw) is int:
+        return raw if 1 <= raw <= 65535 else None
+    if not isinstance(raw, str) or not (1 <= len(raw) <= 5) or not raw.isascii() or not raw.isdigit():
+        return None
+    port = int(raw)
+    return port if 1 <= port <= 65535 else None
+
+
+def _raw_clean(value: object) -> str | None:
+    if not isinstance(value, str):
+        return None
+    chars = []
+    for ch in value:
+        cat = unicodedata.category(ch)
+        if cat == "Cf":
+            continue
+        chars.append(" " if cat == "Cc" else ch)
+    cleaned = " ".join("".join(chars).split())
+    return cleaned or None
+
+
+def _clean_text(value: object) -> str | None:
+    cleaned = _raw_clean(value)
+    return cleaned[:MAX_CLIENT_FIELD_LEN] if cleaned else None
+
+
+def _clean_host(value: object) -> str | None:
+    cleaned = _raw_clean(value)
+    if not cleaned or "@" in cleaned:
+        return None
+    cleaned = cleaned.rstrip(".")
+    if "." in cleaned:
+        cleaned = cleaned.split(".", 1)[0].strip()
+    return cleaned[:MAX_CLIENT_FIELD_LEN] if cleaned else None
+
+
+def _clean_owner(value: object) -> str | None:
+    cleaned = _raw_clean(value)
+    if not cleaned or "@" in cleaned:
+        return None
+    return cleaned[:MAX_CLIENT_FIELD_LEN]
+
+
+def _norm_ip(raw: object) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+    if not isinstance(raw, str):
+        return None
+    s = raw.strip().split("%", 1)[0]
+    try:
+        ip = ipaddress.ip_address(s)
+    except ValueError:
+        return None
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    if ip.is_loopback or ip.is_unspecified:
+        return None
+    return ip
+
+
+def _is_ts(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    return (ip.version == 4 and ip in TS_V4) or (ip.version == 6 and ip in TS_V6)
+
+
+def _clients(lines: list[str] | None, llm_ports: set[int]) -> Clients | None:
+    if not llm_ports or lines is None:
+        return None
+    raw_text = "\n".join(lines).strip()
+    if not raw_text:
+        return Clients("unavailable")
+    try:
+        data = json.loads(raw_text)
+    except (ValueError, RecursionError):
+        return Clients("unavailable")
+    if not isinstance(data, dict) or data.get("status") != "ok":
+        return Clients("unavailable")
+    raw_ports = data.get("ports")
+    if not isinstance(raw_ports, dict):
+        return Clients("unavailable")
+    raw_ts = data.get("tailscale")
+    ts_status: Literal["ok", "unavailable", "skipped"] | None = (
+        raw_ts if raw_ts in ("ok", "unavailable", "skipped") else None
+    )
+
+    truncated_set: set[int] = set()
+    raw_truncated = data.get("truncated_ports")
+    if isinstance(raw_truncated, list):
+        for item in raw_truncated:
+            p = _parse_port(item)
+            if p is not None and p in llm_ports:
+                truncated_set.add(p)
+
+    parsed_ports: dict[int, tuple[Client, ...]] = {}
+    for port_key, raw_list in raw_ports.items():
+        port = _parse_port(port_key)
+        if port is None or port not in llm_ports or not isinstance(raw_list, list):
+            continue
+        if len(raw_list) > MAX_CLIENTS_PER_PORT:
+            truncated_set.add(port)
+        peers: list[Client] = []
+        for item in raw_list[:MAX_CLIENTS_PER_PORT]:
+            if not isinstance(item, dict):
+                continue
+            connections = item.get("connections")
+            if type(connections) is not int or connections <= 0:
+                continue
+            raw_ips = item.get("ips")
+            if not isinstance(raw_ips, list):
+                continue
+            seen_ips: dict[str, ipaddress.IPv4Address | ipaddress.IPv6Address] = {}
+            for raw_ip in raw_ips:
+                ip = _norm_ip(raw_ip)
+                if ip is not None:
+                    seen_ips.setdefault(str(ip), ip)
+            if not seen_ips:
+                continue
+            all_ips = sorted(seen_ips.values(), key=lambda x: (x.version, str(x)))
+            ips_truncated = bool(item.get("ips_truncated")) or len(all_ips) > MAX_CLIENT_IPS
+            ip_objs = all_ips[:MAX_CLIENT_IPS]
+            device = _clean_host(item.get("device"))
+            os_name = _clean_text(item.get("os"))
+            owner = _clean_owner(item.get("owner"))
+            peers.append(Client(
+                ips=tuple(str(ip) for ip in ip_objs),
+                connections=connections,
+                device=device,
+                os=os_name,
+                owner=owner,
+                tailscale=any(_is_ts(ip) for ip in ip_objs),
+                ips_truncated=ips_truncated,
+            ))
+        peers.sort(key=lambda c: (-c.connections, c.device or "", c.ips[0]))
+        parsed_ports[port] = tuple(peers)
+    return Clients("ok", ts_status, parsed_ports, tuple(sorted(truncated_set & parsed_ports.keys())))
 
 
 def _round(v: float | None) -> float | None:
