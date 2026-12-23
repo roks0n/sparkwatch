@@ -1,7 +1,9 @@
 """Runs the real server with a local Spark, a fake vLLM, and a host that does not resolve."""
 
 import json
+import os
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
@@ -35,8 +37,30 @@ def wait_for(predicate, timeout: float):
 class EndToEnd(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        llm_port, llm_port2, cls.port = free_port(), free_port(), free_port()
+        cls.llm_port, cls.llm_port2, cls.port = free_port(), free_port(), free_port()
+        llm_port, llm_port2 = cls.llm_port, cls.llm_port2
         cls.tmp = tempfile.TemporaryDirectory()
+        mock_bin = Path(cls.tmp.name) / "bin"
+        mock_bin.mkdir()
+        ss_mock = mock_bin / "ss"
+        ss_mock.write_text(
+            "#!/usr/bin/env bash\n"
+            f"echo '0 0 100.64.0.10:{llm_port} 100.64.0.25:51001'\n"
+            f"echo '0 0 100.64.0.10:{llm_port} 100.64.0.25:51002'\n"
+            f"echo '0 0 127.0.0.1:{llm_port} 127.0.0.1:51003'\n"
+        )
+        ss_mock.chmod(ss_mock.stat().st_mode | stat.S_IXUSR)
+        ts_mock = mock_bin / "tailscale"
+        ts_mock.write_text(
+            "#!/usr/bin/env bash\n"
+            "cat <<'EOF'\n"
+            '{"BackendState":"Running","Peer":{"k":{"HostName":"dev-laptop","OS":"macOS","UserID":7,"TailscaleIPs":["100.64.0.25"]}},'
+            '"User":{"7":{"DisplayName":"Test User","LoginName":"test@example.invalid"}}}\n'
+            "EOF\n"
+        )
+        ts_mock.chmod(ts_mock.stat().st_mode | stat.S_IXUSR)
+        server_env = dict(os.environ, PATH=f"{mock_bin}:{os.environ.get('PATH', '')}")
+
         config = Path(cls.tmp.name) / "config.toml"
         config.write_text(f"""
 port = {cls.port}
@@ -55,7 +79,11 @@ host = "nowhere.invalid"
             subprocess.Popen([sys.executable, str(HERE / "fake_vllm.py"), str(llm_port), str(RATE)]),
             subprocess.Popen([sys.executable, str(HERE / "fake_vllm.py"), str(llm_port2), str(RATE2), MODEL2]),
         ]
-        cls.server = subprocess.Popen([sys.executable, str(HERE.parent / "src" / "server.py"), str(config)], stdout=subprocess.DEVNULL)
+        cls.server = subprocess.Popen(
+            [sys.executable, str(HERE.parent / "src" / "server.py"), str(config)],
+            stdout=subprocess.DEVNULL,
+            env=server_env,
+        )
 
     @classmethod
     def tearDownClass(cls):
@@ -96,11 +124,29 @@ host = "nowhere.invalid"
             self.assertEqual((llm["running"], llm["queued"], llm["prefill_tps"]), (3, 0, None))
             self.assertAlmostEqual(llm["decode_tps"], rate, delta=rate * 0.1)
             print(f"\nfake vLLM {model} rate {rate} tok/s, dashboard decode_tps {llm['decode_tps']}", file=sys.stderr)
+        self.assertEqual(here["clients"], {
+            "status": "ok",
+            "tailscale": "ok",
+            "ports": {
+                str(self.llm_port): [{
+                    "ips": ["100.64.0.25"],
+                    "connections": 2,
+                    "device": "dev-laptop",
+                    "os": "macOS",
+                    "owner": "Test User",
+                    "tailscale": True,
+                    "ips_truncated": False,
+                }],
+                str(self.llm_port2): [],
+            },
+            "truncated_ports": [],
+        })
 
     def test_unresolvable_host_is_offline_with_an_error(self):
         nowhere = self.spark("nowhere", lambda s: s["link"] == "offline")
         self.assertIsNone(nowhere["hw"])
         self.assertEqual(nowhere["llms"], [])
+        self.assertIsNone(nowhere["clients"])
         self.assertIsInstance(nowhere["error"], str)
         self.assertNotEqual(nowhere["error"].strip(), "")
         print(f"\noffline error: {nowhere['error']}", file=sys.stderr)
