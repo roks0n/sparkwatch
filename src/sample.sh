@@ -305,10 +305,11 @@ probe() {
   body=$(curl -s -f -m 2 "$base/v1/models") || return 1
   PROBE_MODELS=$body
   printf '__LLM %s /v1/models__\n%s\n' "$1" "$body"
-  body=$(curl -s -f -m 2 "$base/metrics" | grep -E "$VLLM_SERIES")
+  body=$(curl -s -f -m 2 "$base/metrics" | grep -E "$VLLM_SERIES|^llamacpp:tokens_predicted_total[{ ]")
   if [ -n "$body" ]; then
     printf '__LLM %s /metrics__\n%s\n' "$1" "$body"
-    return 0
+    # llama.cpp still needs /slots and /props for the live model card.
+    [[ $body == llamacpp:* ]] || return 0
   fi
   body=$(curl -s -f -m 2 "$base/slots") && {
     PROBE_SLOTS=$body

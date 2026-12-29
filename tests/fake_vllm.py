@@ -21,7 +21,7 @@ def serve(port: int, rate: float, model_id: str = MODEL_ID):
             if self.path == "/v1/models":
                 body = json.dumps({"object": "list", "data": [{"id": model_id, "max_model_len": CONTEXT}]})
             elif self.path == "/metrics":
-                tokens = rate * (time.time() - start)
+                tokens = int(rate * (time.time() - start))
                 body = "\n".join([
                     "# HELP vllm:generation_tokens_total Number of generation tokens processed.",
                     f'vllm:generation_tokens_total{{engine="0",model_name="tiny"}} {tokens}',

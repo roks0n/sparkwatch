@@ -138,6 +138,7 @@ class LlamaCpp(unittest.TestCase):
         first, second = run([self.sample(100.0, (10, 100), (5, 50)), self.sample(102.0, (70, 300), (5, 50))])
         self.assertEqual(first.llms, (Llm(8080, "llama.cpp", "gemma-3-27b-it-Q4_K_M.gguf", 32768, None, None, 1, None, 2),))
         self.assertEqual(second.llms, (Llm(8080, "llama.cpp", "gemma-3-27b-it-Q4_K_M.gguf", 32768, 30.0, 100.0, 1, None, 2),))
+        self.assertEqual(second.generation, {})
 
     def test_a_slot_that_starts_a_new_request_counts_zero_not_negative(self):
         _, second = run([self.sample(100.0, (500, 100), (5, 50)), self.sample(102.0, (20, 100), (25, 50))])
@@ -232,6 +233,7 @@ class TensorfoldLiveDecode(unittest.TestCase):
             self.sample(106.0, total=1084, running_tokens=0, running=0),
         ])
         self.assertEqual([r.llms[0].decode_tps for r in readings], [None, 42.0, 0.0, 0.0])
+        self.assertEqual([list(r.generation.values()) for r in readings], [[1000], [1000], [1084], [1084]])
 
     def test_the_total_is_used_when_the_gauge_is_absent(self):
         readings = run([

@@ -132,6 +132,24 @@ hr { border: 0; border-top: 1px solid var(--border); margin: 14px 0; }
 .chart-tip { position: absolute; top: 0; left: 0; display: none; white-space: nowrap; pointer-events: none;
   font-size: 12px; padding: 4px 8px; border-radius: 8px; background: var(--text); color: var(--surface); z-index: 2; }
 .chart-empty { color: var(--muted); font-size: 13px; padding: 68px 0; text-align: center; }
+.token-summary { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+.token-summary .big { font-size: clamp(20px, 2vw, 30px); overflow-wrap: anywhere; }
+.token-summary .pill { font-size: 12px; background: var(--track); color: var(--text); }
+.token-summary .pill.ok { background: color-mix(in srgb, var(--success) 18%, var(--surface)); }
+.token-summary .pill.warn { background: color-mix(in srgb, var(--warning) 18%, var(--surface)); }
+.token-detail { font-size: 13px; margin-bottom: 8px; overflow-wrap: anywhere; }
+.token-bars { display: flex; height: 140px; border-bottom: 1px solid var(--border);
+  background: linear-gradient(var(--border) 1px, transparent 1px) 0 0 / 100% 50%; }
+.token-bucket { flex: 1; display: flex; align-items: flex-end; justify-content: center; }
+.token-bucket i { width: 75%; max-width: 64px; background: var(--accent); border-radius: 4px 4px 0 0; }
+.token-bucket.zero i { height: 2px; background: var(--info); }
+.token-bucket:is(:hover, :focus) { background: color-mix(in srgb, var(--accent) 15%, transparent); }
+.token-axis { display: flex; justify-content: space-between; margin-top: 6px; color: var(--muted); font-size: 11px; }
+@media (max-width: 640px) {
+  .token-summary { grid-template-columns: 1fr; }
+  .token-summary > div { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
+  .token-summary .label { margin-right: auto; }
+}
 @media (max-width: 720px) {
   .fleet-client-head { display: none; }
   .fleet-client-row { grid-template-columns: 1fr auto; }
@@ -153,6 +171,17 @@ hr { border: 0; border-top: 1px solid var(--border); margin: 14px 0; }
   <div class="sub" id="sub"></div>
   <div class="grid" id="cards"></div>
   <div class="grid kpis" id="kpis"></div>
+  <section class="history">
+    <div class="history-head">
+      <div>
+        <div class="label">Fleet output</div>
+        <h2>Generated tokens</h2>
+        <p class="clients-note">UTC · Weeks start Monday. Changes compare the same elapsed time in the previous period.</p>
+      </div>
+      <div class="ranges" id="token-groups" role="group" aria-label="Group generated tokens by"></div>
+    </div>
+    <div class="card" id="tokens"><div class="quiet">Loading token totals…</div></div>
+  </section>
   <section class="clients-panel" id="clients-panel">
     <div class="clients-head">
       <div>
@@ -838,7 +867,93 @@ function setupHistory() {
   window.addEventListener("resize", () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(redrawHistory, 150); });
 }
 
+function tokenChart(group, points) {
+  const values = points.map(p => p.total).filter(Number.isFinite);
+  if (!values.length) return el("div", "chart-empty", "No token data in this range.");
+  const peak = Math.max(...values);
+  const caption = `Peak ${peak.toLocaleString("en-US")} · Gaps: no data · Blue marks: zero`;
+  const detail = el("div", "token-detail num", caption);
+  const bars = el("div", "token-bars");
+  const axis = el("div", "token-axis num");
+  const dates = new Intl.DateTimeFormat("en-US", { timeZone: "UTC", month: "short",
+    year: "numeric", day: group === "monthly" ? undefined : "numeric" });
+  points.forEach(({ t, total }, i) => {
+    const date = new Date(t * 1000);
+    const hour = date.toISOString().slice(11, 16);
+    const label = dates.format(date);
+    if (i === 0 || i === Math.floor(points.length / 2) || i === points.length - 1) {
+      axis.append(el("span", "", group === "hourly" ? hour : group === "monthly" ? label : label.split(",")[0]));
+    }
+    const start = group === "hourly" ? `${label} ${hour}` : group === "weekly" ? `Week of ${label}` : label;
+    const text = `${start} UTC · ${total == null ? "No data" : total.toLocaleString("en-US") + " tokens"}`;
+    const bucket = el("div", "token-bucket" + (total === 0 ? " zero" : ""));
+    if (total != null) {
+      const bar = el("i");
+      if (total > 0) bar.style.height = `max(3px, ${100 * total / peak}%)`;
+      bucket.append(bar);
+    }
+    bucket.tabIndex = 0;
+    bucket.setAttribute("role", "img");
+    bucket.setAttribute("aria-label", text);
+    bucket.onpointerenter = bucket.onfocus = () => { detail.textContent = text; };
+    bucket.onpointerleave = bucket.onblur = () => { detail.textContent = caption; };
+    bars.append(bucket);
+  });
+  return add(el("div"), detail, bars, axis);
+}
+
+function renderTokens({ group, summary, points }) {
+  const row = el("div", "token-summary");
+  for (const [key, label] of [["daily", "Today"], ["weekly", "This week"], ["monthly", "This month"]]) {
+    const { total, previous, change_pct: change } = summary[key];
+    const value = total == null ? "No data" : total.toLocaleString("en-US");
+    const trend = change == null ? "Change " + dash : `${change > 0 ? "+" : ""}${fmt(change)}%`;
+    const badge = el("span", "pill num " + (change > 0 ? "ok" : change < 0 ? "warn" : ""), trend);
+    badge.title = `Previous: ${previous == null ? "No data" : previous.toLocaleString("en-US")}`;
+    row.append(add(el("div"), el("div", "label", label), el("div", "big num", value), badge));
+  }
+  document.getElementById("tokens").replaceChildren(row, el("hr"), tokenChart(group, points));
+}
+
+function setupTokens() {
+  const controls = document.getElementById("token-groups");
+  const panel = document.getElementById("tokens");
+  let group = "daily", seq = 0;
+  async function load() {
+    const request = ++seq;
+    try {
+      const response = await fetch(`/api/tokens?group=${group}`);
+      if (!response.ok) throw new Error(String(response.status));
+      const data = await response.json();
+      if (request === seq && data.group === group) renderTokens(data);
+    } catch {
+      if (request === seq) panel.replaceChildren(el("div", "quiet", "Cannot load token totals."));
+    }
+  }
+  for (const label of ["Hourly", "Daily", "Weekly", "Monthly"]) {
+    const key = label.toLowerCase();
+    const button = el("button", key === group ? "active" : "", label);
+    button.type = "button";
+    button.setAttribute("aria-pressed", String(key === group));
+    button.addEventListener("click", () => {
+      group = key;
+      for (const child of controls.children) {
+        child.classList.toggle("active", child === button);
+        child.setAttribute("aria-pressed", String(child === button));
+      }
+      panel.replaceChildren(el("div", "quiet", "Loading token totals…"));
+      load();
+    });
+    controls.append(button);
+  }
+  load();
+  setInterval(() => {
+    if (!panel.contains(document.activeElement)) load();
+  }, 15000);
+}
+
 setupHistory();
+setupTokens();
 const events = new EventSource("/events");
 events.onmessage = e => { lastMessage = Date.now(); document.body.classList.remove("stale"); render(JSON.parse(e.data)); };
 setInterval(() => {

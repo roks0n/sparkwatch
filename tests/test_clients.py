@@ -312,7 +312,7 @@ class ParseClientsTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             db_path = Path(td) / "sparkwatch.db"
             h = History(db_path)
-            h.record(fleet, sparks)
+            h.record(fleet, sparks, tuple(server.token_counters(cfg, Online(reading))))
             h.close()
             raw_bytes = db_path.read_bytes()
             for token in (b"alice-mbp", b"100.64.0.25", b"Alice", b"clients"):
@@ -322,7 +322,7 @@ class ParseClientsTests(unittest.TestCase):
                 tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             finally:
                 conn.close()
-            self.assertEqual(tables, {"fleet_samples", "spark_samples"})
+            self.assertEqual(tables, {"fleet_samples", "spark_samples", "token_baselines", "fleet_tokens"})
 
 
 class SyntheticSamplerTests(unittest.TestCase):
@@ -727,6 +727,7 @@ esac
 url="${@: -1}"
 case "$url" in
   http://127.0.0.1:8080/v1/models) echo '{"data":[]}' ;;
+  http://127.0.0.1:8080/metrics) echo 'llamacpp:tokens_predicted_total 123.00' ;;
   http://127.0.0.1:8080/slots) echo '[{"id":0,"is_processing":false,"n_decoded":0,"n_prompt_tokens_processed":0}]' ;;
   http://127.0.0.1:8080/props) echo '{"model_alias":"gemma-3-27b","default_generation_settings":{"n_ctx":32768}}' ;;
   *) exit 22 ;;
@@ -739,6 +740,7 @@ esac
             raw = run_one_sample(env, [8080])
         reading, _ = parse_sample(raw, None, 1)
         self.assertEqual([(m.port, m.backend, m.model) for m in reading.llms], [(8080, "llama.cpp", "gemma-3-27b")])
+        self.assertEqual(reading.generation, {(8080, ""): 123})
         self.assertEqual(reading.clients, Clients(
             status="ok",
             tailscale="ok",
@@ -1237,7 +1239,8 @@ class Node {
     this.append(...kids);
   }
   setAttribute(k, v) { this.attrs[k] = String(v); }
-  addEventListener() {}
+  addEventListener(type, handler) { this["on" + type] = handler; }
+  contains(node) { return this === node || this.children.some(c => c.contains(node)); }
   getBoundingClientRect() { return { width: 300, left: 0 }; }
   queryAll(pred, out = []) {
     if (pred(this)) out.push(this);
@@ -1247,10 +1250,11 @@ class Node {
 }
 
 const byId = {};
-for (const id of ["sub", "cards", "kpis", "clients-badges", "clients-body", "ranges", "charts"]) {
+for (const id of ["sub", "cards", "kpis", "clients-badges", "clients-body", "ranges", "charts", "token-groups", "tokens"]) {
   byId[id] = new Node("div");
 }
 
+const tokenRequests = [];
 const sandbox = {
   document: {
     body: new Node("body"),
@@ -1261,7 +1265,9 @@ const sandbox = {
   },
   window: { addEventListener() {} },
   EventSource: class { constructor() {} },
-  fetch: () => new Promise(() => {}),
+  fetch: url => new Promise(resolve => {
+    if (url.startsWith("/api/tokens")) tokenRequests.push({ url, resolve });
+  }),
   setInterval: () => 0,
   setTimeout: () => 0,
   clearTimeout: () => {},
@@ -1433,7 +1439,50 @@ assert(cappedBadges.includes("Capped · lower bound (1 port >64 peers)"), `unexp
 const cappedFleetText = byId["clients-body"].textContent;
 assert(cappedFleetText.includes("100.64.2.1, 100.64.2.2 (+more)"));
 
-console.log("UI_RENDER_OK");
+async function checkTokens() {
+  const buttons = byId["token-groups"].children;
+  const panel = byId.tokens;
+  assert.deepStrictEqual(buttons.map(b => b.textContent), ["Hourly", "Daily", "Weekly", "Monthly"]);
+  const summary = {
+    daily: { total: 0, previous: 100, change_pct: -100 },
+    weekly: { total: 1250, previous: 1000, change_pct: 25 },
+    monthly: { total: 1250, previous: 0, change_pct: null },
+  };
+  for (const group of ["daily", "hourly", "weekly", "monthly"]) {
+    const button = buttons.find(b => b.textContent.toLowerCase() === group);
+    if (group !== "daily") button.onclick();
+    assert.deepStrictEqual(buttons.filter(b => b.attrs["aria-pressed"] === "true"), [button]);
+    const request = tokenRequests.shift();
+    assert.strictEqual(request.url, `/api/tokens?group=${group}`);
+    const count = { daily: 30, hourly: 24, weekly: 12, monthly: 12 }[group];
+    const hours = { hourly: 1, daily: 24, weekly: 168 };
+    const points = Array.from({ length: count }, (_, i) => ({
+      t: group === "monthly" ? Date.UTC(2024, i, 1) / 1000 : Date.UTC(2024, 0, 1, i * hours[group]) / 1000,
+      total: i === 1 ? 1250 : i === count - 1 ? 0 : null,
+    }));
+    request.resolve({ ok: true, json: async () => ({ group, summary, points }) });
+    await new Promise(setImmediate);
+    assert(panel.textContent.includes("Today0-100.0%"));
+    assert(panel.textContent.includes("This week1,250+25.0%"));
+    assert(panel.textContent.includes("This month1,250Change –"));
+    const [bars] = panel.queryAll(n => n.className === "token-bars");
+    const [detail] = panel.queryAll(n => n.className.startsWith("token-detail"));
+    assert.strictEqual(bars.children.length, count);
+    const [gap, measured] = bars.children;
+    assert.strictEqual(gap.children.length, 0);
+    gap.onpointerenter();
+    assert(detail.textContent.endsWith("UTC · No data"));
+    measured.onpointerenter();
+    assert(detail.textContent.endsWith("UTC · 1,250 tokens"));
+    assert.strictEqual(bars.lastChild.children.length, 1);
+    bars.lastChild.onfocus();
+    assert(detail.textContent.endsWith("UTC · 0 tokens"));
+  }
+}
+checkTokens().then(() => console.log("UI_RENDER_OK")).catch(error => {
+  console.error(error);
+  process.exitCode = 1;
+});
 """
         with tempfile.TemporaryDirectory() as td:
             script_path = Path(td) / "app.js"
