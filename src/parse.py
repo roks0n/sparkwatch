@@ -10,7 +10,8 @@ from typing import Callable, Literal
 
 MARKER = re.compile(r"^__([A-Z]+)(?: (\d+) (\S+))?__$")
 HF_CACHE_PATH = re.compile(r"models--([^/]+?)--([^/]+)/snapshots/")
-PROM_LINE = re.compile(r"^([a-zA-Z_:][\w:]*)(\{[^}]*\})?\s+(\S+)")
+PROM_LINE = re.compile(r'^([a-zA-Z_:][\w:]*)(\{(?:[^"}]|"(?:[^"\\]|\\.)*")*\})?\s+(\S+)')
+PROM_LABEL = re.compile(r'\s*([a-zA-Z_][a-zA-Z0-9_]*)\s*=\s*("(?:[^"\\]|\\[\\n"])*")\s*(?:,|$)')
 PREFILL_HOLD_S = 20.0
 TS_V4 = ipaddress.ip_network("100.64.0.0/10")
 TS_V6 = ipaddress.ip_network("fd7a:115c:a1e0::/48")
@@ -123,6 +124,8 @@ class Reading:
     hw: Hw
     llms: tuple[Llm, ...]
     clients: Clients | None = None
+    generation: dict[tuple[int, str], int] = field(default_factory=dict)
+    max_dt: float = 10.0
 
 
 class Rates:
@@ -172,7 +175,42 @@ def parse_sample(
     hw = _hw(sections, rates)
     llms, hold = _llm(llm_bodies, rates, prev.prefill_hold if prev else {})
     clients = _clients(sections.get("CLIENTS"), {m.port for m in llms})
-    return Reading(t, hw, llms, clients), Memory(t, rates.seen, hold)
+    generation = _generation(llms, llm_bodies)
+    return Reading(t, hw, llms, clients, generation, rates.max_dt), Memory(t, rates.seen, hold)
+
+
+def _canonical_labels(raw: str) -> str | None:
+    """Sort complete label pairs. Keep commas and escapes inside quoted values."""
+    body = raw[1:-1].strip()
+    labels = {}
+    pos = 0
+    while pos < len(body):
+        pair = PROM_LABEL.match(body, pos)
+        if not pair or pair[1] in labels:
+            return None
+        labels[pair[1]] = pair[2]
+        pos = pair.end()
+    if not labels:
+        return ""
+    return "{" + ",".join(f"{key}={labels[key]}" for key in sorted(labels)) + "}"
+
+
+def _generation(llms: tuple[Llm, ...], bodies: dict[int, dict[str, str]]) -> dict[tuple[int, str], int]:
+    """Keep counters separate: one engine can reset while another continues."""
+    counters = {}
+    for model in llms:
+        if model.backend == "openai":
+            continue
+        metric = ("llamacpp:tokens_predicted_total" if model.backend == "llama.cpp"
+                  else f"{model.backend}:generation_tokens_total")
+        for line in bodies[model.port].get("/metrics", "").splitlines():
+            match = PROM_LINE.match(line)
+            if match and match[1] == metric:
+                value = _num(match[3])
+                labels = _canonical_labels(match[2] or "")
+                if labels is not None and value is not None and 0 <= value < 2**63 and value.is_integer():
+                    counters[model.port, labels] = int(value)
+    return counters
 
 
 def _split(text: str) -> tuple[dict[str, list[str]], dict[int, dict[str, str]]]:
@@ -345,7 +383,7 @@ def _vllm(port: int, eps: dict[str, str], rates: Rates, hold: Hold) -> tuple[Llm
 
 
 def _llamacpp(port: int, eps: dict[str, str], rates: Rates, hold: Hold) -> tuple[Llm, Hold]:
-    slots = json.loads(eps["/slots"])
+    slots = json.loads(eps.get("/slots") or "[]")
     props = json.loads(eps.get("/props") or "{}")
 
     def summed(field_name: str) -> float | None:
@@ -370,9 +408,9 @@ def _llamacpp(port: int, eps: dict[str, str], rates: Rates, hold: Hold) -> tuple
         context=context,
         decode_tps=_round(summed("n_decoded")),
         prefill_tps=_round(summed("n_prompt_tokens_processed")),
-        running=sum(1 for s in slots if s.get("is_processing")),
+        running=sum(1 for s in slots if s.get("is_processing")) if "/slots" in eps else None,
         queued=None,
-        slots_total=len(slots),
+        slots_total=len(slots) if "/slots" in eps else None,
     )
     return llm, hold
 
@@ -427,7 +465,8 @@ class Backend:
 BACKENDS = (
     Backend("vllm", lambda eps: "vllm:" in eps.get("/metrics", ""), _vllm),
     Backend("tensorfold", lambda eps: "tensorfold:" in eps.get("/metrics", ""), _tensorfold),
-    Backend("llama.cpp", lambda eps: eps.get("/slots", "").lstrip().startswith("["), _llamacpp),
+    Backend("llama.cpp", lambda eps: eps.get("/slots", "").lstrip().startswith("[")
+            or "llamacpp:tokens_predicted_total" in eps.get("/metrics", ""), _llamacpp),
     # Any other OpenAI-compatible server: the model name is known, the rates are not measured.
     Backend("openai", lambda eps: "/v1/models" in eps, _openai),
 )

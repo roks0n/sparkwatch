@@ -9,6 +9,7 @@ import sys
 import tempfile
 import time
 import unittest
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -165,6 +166,24 @@ host = "nowhere.invalid"
         self.assertAlmostEqual(point["decode_tps"], RATE + RATE2, delta=(RATE + RATE2) * 0.25)
         self.assertIsNotNone(point["mem_used_mb"])
         self.assertTrue((Path(self.tmp.name) / "data" / "sparkwatch.db").exists())
+
+    def test_tokens_api(self):
+        def measured():
+            data = self.history("/api/tokens")
+            return data if data and data["summary"]["daily"]["total"] else None
+
+        data = wait_for(measured, timeout=15)
+        self.assertEqual(data["group"], "daily")
+        self.assertEqual(set(data["summary"]), {"daily", "weekly", "monthly"})
+        self.assertEqual(data["points"][-1]["total"], data["summary"]["daily"]["total"])
+        for group, count in (("hourly", 24), ("daily", 30), ("weekly", 12), ("monthly", 12)):
+            data = self.history(f"/api/tokens?group={group}")
+            self.assertEqual((data["group"], len(data["points"])), (group, count))
+        for group in ("", "yearly", "daily&group=weekly"):
+            with self.assertRaises(urllib.error.HTTPError) as error:
+                urllib.request.urlopen(f"http://127.0.0.1:{self.port}/api/tokens?group={group}", timeout=2)
+            self.assertEqual(error.exception.code, 400)
+            error.exception.close()
 
     def test_events_stream_sends_a_full_snapshot_each_tick(self):
         wait_for(self.snapshot, timeout=10)

@@ -136,6 +136,14 @@ Each card covers one Spark:
 
 A worker card shows its head's models. A row of fleet totals adds up decode rate across all models, GPU power, and memory across all Sparks, each with a sparkline.
 
+**Generated tokens** shows fleet output for today, this week, and this month in UTC. Weeks start on Monday. Each percentage compares the period so far with the same elapsed time in the previous period. If the previous month was shorter, the comparison stops at its end. A dash means the percentage is undefined.
+
+The chart defaults to 30 daily totals. You can also select 24 hours, 12 weeks, or 12 months. Hover over a time interval to see the exact count. A gap means no data, not zero.
+
+Sparkwatch counts increases in `generation_tokens_total` from vLLM and TensorFold. It includes llama.cpp only when `tokens_predicted_total` is available. Prompt tokens do not count. Sparkwatch does not backfill totals from earlier rate samples.
+
+Each counter keeps its baseline across short Sparkwatch restarts. The gap limit is the larger of 10 seconds or three sample intervals, plus 5 seconds for client lookup. If the gap reaches this limit or the counter decreases, the next reading sets a new baseline. Totals exclude tokens generated during the gap.
+
 The **Connected clients** panel lists established TCP connections to serving model ports across the fleet (skipping workers so head models are not double-counted).
 
 The History section shows charts of fleet decode, fleet GPU power draw, memory in use, and GPU temperature over ranges from one hour to all stored samples. Hover a chart to see the exact local date and time. This shows when the model was active and how the fleet behaved at that time.
@@ -177,6 +185,7 @@ The server uses only the Python standard library. It installs nothing on the Spa
 - `GET /` — the page.
 - `GET /api/snapshot` — all Sparks as JSON.
 - `GET /api/history?from=<unix>&to=<unix>&buckets=<n>` — averaged fleet history buckets as JSON. `from` and `to` are Unix seconds; `from=0` starts at the oldest stored sample. `buckets` is optional and capped at 2000.
+- `GET /api/tokens?group=daily` returns `group`, `summary`, and `points`. Use `hourly`, `daily`, `weekly`, or `monthly` for `group`. The daily, weekly, and monthly summaries each contain `total`, `previous`, and `change_pct`. Each point contains the bucket start `t` in Unix seconds and its `total`. Empty buckets remain in the series. Missing totals and undefined changes are `null`.
 - `GET /events` — the same JSON as Server-Sent Events, once per interval. At most 8 streams at a time.
 
 ## Docker notes
@@ -213,7 +222,7 @@ The tests use a real sample from a Spark (`tests/fixtures/spark-idle.txt`) and a
 
 ## Not included
 
-Benchmarks, alerts, energy and token totals, a model launcher, a settings page, authentication, and detail pages.
+Benchmarks, alerts, energy totals, a model launcher, a settings page, authentication, and detail pages.
 
 ## License
 

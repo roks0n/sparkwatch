@@ -1,6 +1,7 @@
 """Sparkwatch: a light dashboard for DGX Spark machines. Run: uv run src/server.py [config.toml]"""
 
 import dataclasses
+import hashlib
 import json
 import math
 import os
@@ -20,7 +21,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs
 
-from history import FleetSample, History, SparkSample
+from history import FleetSample, History, SparkSample, TokenCounter
 from parse import Clients, Reading, parse_sample
 
 HERE = Path(__file__).resolve().parent
@@ -379,6 +380,21 @@ def spark_view(spark: SparkConfig, link: Link) -> dict:
             "error": error, "sampled_at": sampled_at, "hw": hw, "llms": llms, "clients": clients}
 
 
+def token_counters(spark: SparkConfig, link: Link) -> list[TokenCounter]:
+    if spark.worker_of or not isinstance(link, Online) or not math.isfinite(link.reading.t):
+        return []
+    reading = link.reading
+    models = {m.port: m for m in reading.llms}
+    counters = []
+    for (port, labels), value in reading.generation.items():
+        model = models[port]
+        # Do not store raw Prometheus labels or host names in history.
+        key = (spark.name, spark.host, port, model.backend, model.model, labels)
+        source = hashlib.sha256(json.dumps(key).encode()).digest()
+        counters.append(TokenCounter(source, reading.t, value, reading.max_dt))
+    return counters
+
+
 def snapshot(config: Config, collectors: list[Collector]) -> dict:
     return {"generated_at": time.time(), "interval": config.interval,
             "sparks": [spark_view(c.spark, c.link) for c in collectors]}
@@ -431,8 +447,11 @@ class Recorder(threading.Thread):
         deadline = time.monotonic()
         while not self.stopping.is_set():
             try:
-                fleet, sparks = history_rows(snapshot(self.config, self.collectors))
-                self.history.record(fleet, sparks)
+                links = [(c.spark, c.link) for c in self.collectors]
+                fleet, sparks = history_rows({"generated_at": time.time(),
+                                              "sparks": [spark_view(s, link) for s, link in links]})
+                counters = tuple(c for s, link in links for c in token_counters(s, link))
+                self.history.record(fleet, sparks, counters)
             except Exception as e:  # keep recording after a transient error
                 print(f"recorder: {type(e).__name__}: {e}", flush=True)
             deadline += self.config.interval
@@ -470,9 +489,19 @@ def make_handler(config: Config, collectors: list[Collector], history: History |
                 self.send((HERE / "index.html").read_bytes(), "text/html; charset=utf-8")
             elif path == "/api/snapshot":
                 self.send(json.dumps(snapshot(config, collectors)).encode(), "application/json")
-            elif path == "/api/history":
+            elif path in ("/api/history", "/api/tokens"):
                 if history is None:
                     self.send_error(503, "history is not enabled")
+                elif path == "/api/tokens":
+                    groups = parse_qs(query, keep_blank_values=True).get("group", ["daily"])
+                    try:
+                        if len(groups) != 1:
+                            raise ValueError("specify one group")
+                        result = history.tokens(groups[0], time.time())
+                    except ValueError as e:
+                        self.send_error(400, str(e))
+                        return
+                    self.send(json.dumps(result).encode(), "application/json")
                 else:
                     self.history(query)
             elif path == "/events":
